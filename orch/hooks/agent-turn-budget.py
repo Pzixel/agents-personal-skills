@@ -13,7 +13,11 @@ missing file changes nothing.
 
 On a stop, two structured exits stay open on every later call: a Write to any
 *.md path, and (for the types that own a task branch) a bare handoff.sh call
-validated by handoff-only.py. Any error at all exits 0: this hook never stands
+validated by handoff-only.py.
+
+Before the budget, a builder whose spawn prompt carries `design: required` is held
+(gate_policy.design_hold_decision): no code write in its workspace and no `git commit`
+until <workspace>/orch-notes/DESIGN.simplify.md exists. Any error at all exits 0: this hook never stands
 between an agent and its work because something was unparseable.
 """
 
@@ -47,7 +51,29 @@ PRICES = {
 DEFAULT_PRICE = PRICES["opus"]
 
 COMMIT_TYPES = ("builder",)
+HOLD_TOOLS = ("Write", "Edit", "Bash")  # gate_policy.design_hold_decision
 _OWN_TRANSCRIPT = re.compile(r"/subagents/agent-[^/]+\.jsonl$")
+
+
+def first_prompt(path):
+    """The text of the agent's first user message (its spawn prompt)."""
+    with open(path, errors="replace") as fh:
+        for line in fh:
+            if '"user"' not in line:
+                continue
+            try:
+                rec = json.loads(line)
+            except Exception:
+                continue
+            if rec.get("type") != "user":
+                continue
+            content = (rec.get("message") or {}).get("content")
+            if isinstance(content, list):
+                content = "".join(
+                    str(b.get("text") or "") for b in content if isinstance(b, dict) and b.get("type") == "text"
+                )
+            return str(content or "")
+    return ""
 
 
 def load_params():
@@ -170,6 +196,17 @@ def main():
     if not transcript:
         return 0
 
+    tool_name = payload.get("tool_name") or ""
+    tool_input = payload.get("tool_input") or {}
+    if gate_policy.agent_type_name(agent_type) in COMMIT_TYPES and tool_name in HOLD_TOOLS:
+        prompt = first_prompt(transcript)
+        workspace = gate_policy.prompt_workspace(prompt)
+        simplify = workspace and os.path.exists(os.path.join(workspace, "orch-notes", "DESIGN.simplify.md"))
+        hold = gate_policy.design_hold_decision(prompt, tool_name, tool_input, simplify)
+        if hold["decision"] == "deny":
+            deny(hold["reason"])
+            return 0
+
     context, cost, calls = measure(transcript)
     decision = gate_policy.agent_budget_decision(
         context, cost, calls, agent_type, load_params()
@@ -189,8 +226,6 @@ def main():
     if decision["decision"] != "stop":
         return 0
 
-    tool_name = payload.get("tool_name") or ""
-    tool_input = payload.get("tool_input") or {}
     reason = decision["reason"]
     if tool_name == "Write":
         if str(tool_input.get("file_path") or "").endswith(".md"):

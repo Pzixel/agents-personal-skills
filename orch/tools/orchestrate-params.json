@@ -220,6 +220,10 @@
     "_doc": "brief-gate (gate_policy.parts_decision): a builder prompt whose `parts:` line estimates the whole task, built one part after another, at more than split_above_minutes may own only one part (`mine:`). The owner's number; the orchestrate skill's Parts paragraph names this parameter. Measurement and the rejected Stop rule: decisions/parallel-builders-for-declared-parts-over-one-hour.md.",
     "split_above_minutes": 60
   },
+  "design_gate": {
+    "_doc": "A builder prompt carries `design: small`, which declares at most small_max_lines changed lines (added plus removed), or `design: required` (brief-gate, gate_policy.design_gate_decision); `size:` is free text the gate does not read. The same budget marks a builder stop with no lens pass whose merge-base diff plus untracked files exceeded it, at every stop (checks-before-done, gate_policy.size_record; rows with `changed_lines` in ~/.claude/checks-gate-log.jsonl, the last row per workspace). Set to 50 from the owner's audit of 84 builders that passed 50 added lines without a lens pass in 16 active days to 2026-12-03 (Write/Edit lines plus the builder's own commit lines): rule recount and misses in decisions/design-or-small-size-declaration-per-builder.md.",
+    "small_max_lines": 50
+  },
   "tmp_evict": {
     "_doc": "tools/tmp-evict: a first-level entry of a repository tmp directory idle (latest max(mtime, ctime) inside and latest transcript reference) more than big_idle_days when it holds big_bytes or more, else more than small_idle_days, is moved to <tmp>/.evicted/; grace_days after that it is deleted unless used again (then moved back). The 14-day class bounds large scratch output, where reuse after a two-week idle gap is rare; small entries cost little disk and keep the long 180-day class.",
     "big_bytes": 100000000,

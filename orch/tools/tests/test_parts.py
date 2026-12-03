@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..
 
 import gate_policy  # noqa: E402
 
-BRIEF = "task: add a nightly report\nworkspace: /r/.worktrees/report-engine\nfiles: a.py:10\ncheck: make test\n"
+BRIEF = "task: add a nightly report\nworkspace: /r/.worktrees/report-engine\nfiles: a.py:10\ncheck: make test\ndesign: required\n"
 SIX_PARTS = ("parts: 210 min; engine; client; flag; store; scheduler after engine, client, flag, store; "
              "report after scheduler; mine: {mine}")
 

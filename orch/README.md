@@ -62,9 +62,9 @@ is installed with `CLAUDE_CONFIG_DIR=~/.claude-accounts/<name> ./install.sh clau
   (read-only evidence), `orch:watcher` (waits on a rollout or CI run).
 - `hooks/` — each file's docstring owns its exact rule; `hooks.json` wires them.
   - `agent-type-gate.sh` — spawn rights.
-  - `agent-turn-budget.sh`/`.py`, `handoff.sh`, `handoff-only.py` — per-agent context and cost budget, handoff at the hard stop.
+  - `agent-turn-budget.sh`/`.py`, `handoff.sh`, `handoff-only.py` — per-agent context and cost budget, handoff at the hard stop; holds a `design: required` builder's code writes and commits until its lens pass.
   - `main-budget-gate.py` — main-session budget.
-  - `checks-before-done.py` — builder's declared check.
+  - `checks-before-done.py` — builder's declared check; records a stop with no lens pass whose diff exceeded the small-task budget, with the prompt's design declaration.
   - `skill-load-gate.py` — keeps large expert skills out of the main session.
   - `no-poll-gate.py`, `sleeping-stop.py` — waiting protocol.
   - `background-watch-gate.py` — Stop: no turn end with an open, unwatched background task.
@@ -173,7 +173,8 @@ Hooks enforce the gates; an agent obeys a refusal's message and never works arou
   with a tool made for waiting; never a poll loop, never an agent that ends its turn to wait.
   One monitor per subject, stopped when its work ends.
 - Delegation: a builder brief carries `files:`, `check:` and one `parts:` line (the task's parts, their order, the whole-task estimate, the part this builder owns; over `parallel.split_above_minutes` a builder owns one part, decisions/parallel-builders-for-declared-parts-over-one-hour.md), a prod-probe brief `access:`
-  (the route to every system it reads); the spawn hook refuses the spawn without them.
+  (the route to every system it reads); the spawn hook refuses the spawn without them, and a builder brief
+  that carries neither or both of `design: required` and `design: small` (decisions/design-or-small-size-declaration-per-builder.md).
 - `secretctl` (secrets) manages the vault (`list` / `run` / `each` / `import`; `run` and `each` pass
   `$SECRET_VALUE` by reference). `secret-vault-gate` refuses direct reads of the vault,
   Secret payloads and known values in tool inputs; `redact-secrets` masks known values and

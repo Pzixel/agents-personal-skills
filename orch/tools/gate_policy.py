@@ -1040,6 +1040,7 @@ def budget_decision(
 DEFAULT_PARAMS = {
     "plan_simplify": {"fan_out_min_words": 1200, "fan_out_min_agents": 2},
     "parallel": {"split_above_minutes": 60},
+    "design_gate": {"small_max_lines": 50},
     "work_agent_types": ["builder", "reviewer"],
     "context_soft": 150000,
     "context_hard": 220000,
@@ -4153,9 +4154,123 @@ def parts_decision(prompt, params=None):
     return {"decision": "allow"}
 
 
+# -- design gate: a builder prompt owes a design or declares the task small --
+
+_DESIGN_LINE_RE = re.compile(r"^\s*design:\s*required\b", re.M)
+_DESIGN_SMALL_RE = re.compile(r"^\s*design:\s*small\b", re.M)
+_PROOF_RE = re.compile(r"\A\s*proof\b")
+_SIZE_LINE_RE = re.compile(r"^\s*size:(.*)$", re.M)
+_WORKSPACE_LINE_RE = re.compile(r"^\s*workspace:\s*`?([^`\s]+)", re.M)
+_GIT_COMMIT_RE = re.compile(r"(?:^|\s)git(?:\s+-[Cc]\s+\S+)*\s+commit\b")
+_DESIGN_GATE_REASON = (
+    "Refused by brief-gate: a builder prompt carries exactly one of two lines, each starting a line of its own: `design: required` (a design and "
+    "its lens pass before code) or `design: small` (declares at most {budget} changed lines, added plus removed; "
+    "`design_gate.small_max_lines`). This prompt carries {read}. `size:` is free text for people and is not read. "
+    "A `handoff:` re-spawn and a `proof` task are exempt."
+)
+_DESIGN_HOLD_REASON = (
+    "Refused by design-hold: your prompt carries `design: required` and {simplify} does not exist yet, so no "
+    "code is written or committed before the design's lens pass. Finish DESIGN.md under orch-notes/ (scratch "
+    "goes under orch-notes/ or tmp/), then stop and reply; the main session runs the lens pass and resumes you."
+)
+
+
+def _last(regex, text):
+    found = None
+    for found in regex.finditer(text or ""):
+        pass
+    return found
+
+
+def is_proof_prompt(prompt):
+    """A `proof` task: the prompt's first word is `proof` (orchestrate SKILL.md, Proof or ship)."""
+    return bool(_PROOF_RE.match(prompt or ""))
+
+
+def design_declared(prompt):
+    return bool(_DESIGN_LINE_RE.search(prompt or ""))
+
+
+def design_declaration(prompt):
+    """Which declaration the prompt carries: ``required``, ``small``, ``both`` or ``none``."""
+    required, small = design_declared(prompt), bool(_DESIGN_SMALL_RE.search(prompt or ""))
+    return "both" if required and small else "required" if required else "small" if small else "none"
+
+
+def prompt_workspace(prompt):
+    """The last ``workspace:`` line's path when it is absolute, else None."""
+    line = _last(_WORKSPACE_LINE_RE, prompt)
+    path = line.group(1) if line else ""
+    return os.path.normpath(path) if path.startswith("/") else None
+
+
+def design_gate_decision(prompt, params=None):
+    """A first builder prompt carries exactly one of `design: required` and `design: small`; a ``handoff:``
+    re-spawn and a `proof` task are exempt."""
+    if _HANDOFF_LINE_RE.search(prompt or "") or is_proof_prompt(prompt):
+        return {"decision": "allow"}
+    declaration = design_declaration(prompt)
+    if declaration in ("required", "small"):
+        return {"decision": "allow"}
+    read = "both lines" if declaration == "both" else "neither line"
+    budget = _merged_params(params)["design_gate"]["small_max_lines"]
+    return {"decision": "deny", "reason": _DESIGN_GATE_REASON.format(budget=budget, read=read)}
+
+
+def design_hold_decision(prompt, tool_name, tool_input, simplify_exists):
+    """Hold a builder whose prompt carries `design: required` while ``<workspace>/orch-notes/DESIGN.simplify.md``
+    does not exist (``simplify_exists``, the caller's one stat): a Write/Edit to a non-scratch path inside the
+    workspace and a Bash that runs ``git commit`` are refused. A prompt without an absolute ``workspace:`` is
+    not held."""
+    workspace = prompt_workspace(prompt)
+    if simplify_exists or not workspace or not design_declared(prompt):
+        return {"decision": "allow"}
+    tool_input = tool_input or {}
+    if tool_name in ("Write", "Edit"):
+        path = str(tool_input.get("file_path") or "")
+        path = os.path.normpath(os.path.join(workspace, os.path.expanduser(path)))
+        held = path.startswith(workspace + "/") and not scratch_path(path, workspace)
+    elif tool_name == "Bash":
+        held = bool(_GIT_COMMIT_RE.search(executed_text(str(tool_input.get("command") or ""))))
+    else:
+        held = False
+    if not held:
+        return {"decision": "allow"}
+    simplify = os.path.join(workspace, "orch-notes", "DESIGN.simplify.md")
+    return {"decision": "deny", "reason": _DESIGN_HOLD_REASON.format(simplify=simplify)}
+
+
+def size_record(prompt, changed_lines, params=None):
+    """The fields a builder's stop record gains when a task with no lens pass (the caller's check) came out over
+    the budget: ``{workspace, design, size_declared, changed_lines}``, else ``{}``. ``design`` is the prompt's
+    declaration (``design_declaration``), ``size_declared`` its free ``size:`` text as written; ``changed_lines`` is
+    added plus removed against the merge-base, untracked files included, None when it could not be measured."""
+    workspace = prompt_workspace(prompt)
+    if is_proof_prompt(prompt) or not workspace or changed_lines is None:
+        return {}
+    if changed_lines <= _merged_params(params)["design_gate"]["small_max_lines"]:
+        return {}
+    size = _last(_SIZE_LINE_RE, prompt)
+    return {
+        "workspace": workspace,
+        "design": design_declaration(prompt),
+        "size_declared": size.group(1).strip() if size else None,
+        "changed_lines": changed_lines,
+    }
+
+
+_SHORTSTAT_RE = re.compile(r"(\d+) (?:insertion|deletion)")
+
+
+def shortstat_lines(text):
+    """Added plus removed lines of a ``git diff --shortstat`` line (0 for empty output)."""
+    return sum(int(n) for n in _SHORTSTAT_RE.findall(text or ""))
+
+
 def brief_decision(requested_type, prompt, params=None):
-    """Deny a builder spawn without ``files:`` and ``check:`` lines or against the `parts:` rule
-    (``parts_decision``), and a prod-probe spawn without an ``access:`` line."""
+    """Deny a builder spawn without ``files:`` and ``check:`` lines, against the `parts:` rule
+    (``parts_decision``) or the design rule (``design_gate_decision``), and a prod-probe spawn without an
+    ``access:`` line."""
     requested = agent_type_name(requested_type)
     needed = _BRIEF_LINES.get(requested)
     if not needed:
@@ -4163,6 +4278,8 @@ def brief_decision(requested_type, prompt, params=None):
     present = {m.group(1).lower() for m in re.finditer(r"^\s*([a-z]+:)", prompt or "", re.M)}
     missing = [line for line in needed if line not in present]
     parts = parts_decision(prompt, params) if requested == "builder" else {"decision": "allow"}
+    if requested == "builder" and parts["decision"] == "allow":
+        parts = design_gate_decision(prompt, params)
     if not missing:
         return parts
     reason = _BRIEF_REASON.format(requested=requested, missing=", ".join("`%s`" % m for m in missing))
