@@ -19,8 +19,9 @@ next-step, timed-step; judged while no later-stop deferral return exists this
 turn, returned at most once, not when the verdict says handoff) and first-cause
 (at most twice per turn; a `Proven:` opening is returned first for its unread records unless a line holds only
 `Unread: none` / `нет` / `ничего`, then for its form); handoff, claim, lever and duration stay first-stop only (a later
-stop answering a stop-reason return runs the deferral family even when the verdict says handoff). So a
-turn holds at most four returns, never a loop.
+stop answering a stop-reason return runs the deferral family even when the verdict says handoff). Reach runs on any
+stop, at most twice per turn (gate_policy.reach_open counts its own marker). So a turn holds at most six returns, never
+a loop.
 Stop-reason (first stop only): an interactive main stop (`CLAUDE_CODE_ENTRYPOINT=cli`; any other value or none is
 exempt, an unattended caller parses the final message) with nothing of the session live (the payload's
 `background_tasks` / `session_crons` lists, else the transcript's live mechanisms and clocks) must close with a
@@ -30,7 +31,10 @@ next-step and timed-step triggers read the whole reply and the reply without the
 reply without the section.
 Duration (first stop only): a reply naming days or weeks (gate_policy.duration_candidate, a broad trigger) goes to
 the judge, whose question F decides whether it gives a work duration with no run basis (gate_policy.duration_return,
-shared with ask-existing-gate); then it is returned with the re-derivation text. A judge error, timeout or
+shared with ask-existing-gate); then it is returned with the re-derivation text.
+Reach (any stop, twice per turn): a reply with an out-of-reach wording (gate_policy.reach_candidate over the whole
+reply, stop-reason section included) goes to the judge, whose question G decides whether it declares a fact out of
+reach without the other routes tried (gate_policy.reach_return); the matched sentence is logged. A judge error, timeout or
 unparsable verdict passes the reply (fail open) and is logged; every record
 names the rules that fired. Measurement and acceptance condition: ORIGINS.md.
 Not claims (2026-10-15): Russian not-verified disclosures, done words as
@@ -124,9 +128,9 @@ def stop_feedback(transcript):
         return []
 
 
-def judge(text, next_step="", lever="", timed_step="", duration=""):
+def judge(text, next_step="", lever="", timed_step="", duration="", reach=""):
     """(verdict or None, error or None) from the nested small-model judge."""
-    prompt = gate_policy.judge_prompt(text, next_step, lever, timed_step=timed_step, duration=duration)
+    prompt = gate_policy.judge_prompt(text, next_step, lever, timed_step=timed_step, duration=duration, reach=reach)
     return model_judge.run(JUDGE_ARGS, prompt, JUDGE_TIMEOUT_S, JUDGE_ENV, gate_policy.parse_judge_verdict)
 
 
@@ -186,8 +190,9 @@ def main():
     feedback = stop_feedback(transcript) if stop_hook_active else []
     cause_open = gate_policy.first_cause_open(feedback)
     deferral_open = gate_policy.later_deferral_open(feedback)
+    reach_open = gate_policy.reach_open(feedback)
     stop_reason_answer = gate_policy.stop_reason_answer_open(feedback)
-    next_step, lever, timed_step, duration, scan_error, idle = "", "", "", "", None, None
+    next_step, lever, timed_step, duration, reach, scan_error, idle = "", "", "", "", "", None, None
     # cheap facts first: a payload list or a present section settles the rule without a transcript parse
     if not (outside_terminal or stop_hook_active or section or gate_policy.payload_live(payload)):
         try:
@@ -202,11 +207,16 @@ def main():
             duration = "" if stop_hook_active else gate_policy.duration_candidate(text)
         except Exception as exc:  # the reply passes; the failure is logged
             scan_error = "%s: %s" % (type(exc).__name__, exc)
+    if not stop_hook_active or reach_open:
+        try:
+            reach = gate_policy.reach_candidate(text)
+        except Exception as exc:  # the reply passes; the failure is logged
+            scan_error = "%s: %s" % (type(exc).__name__, exc)
     run_judge = gate_policy.reply_lint_judge_needed(text, stop_hook_active, deferral_open, next_step, lever,
                                                     timed_step, section=bool(section) and not outside_terminal,
-                                                    duration=duration)
+                                                    duration=duration, reach=reach, reach_open=reach_open)
     started = time.monotonic()
-    verdict, judge_error = judge(text, next_step, lever, timed_step, duration) if run_judge else (None, None)
+    verdict, judge_error = judge(text, next_step, lever, timed_step, duration, reach) if run_judge else (None, None)
     judge_ms = int((time.monotonic() - started) * 1000) if run_judge else None
     pinned = False
     if verdict and verdict["handoff"] and not stop_hook_active:
@@ -215,8 +225,9 @@ def main():
         except Exception as exc:  # the hand-off rule stays in force; the failure is logged
             scan_error = "%s: %s" % (type(exc).__name__, exc)
     decision = gate_policy.reply_lint_decision(text, stop_hook_active, verdict, next_step, lever,
-                                            timed_step=timed_step, duration=duration, pinned_while_working=pinned,
-                                            first_cause_open=cause_open, later_deferral_open=deferral_open,
+                                            timed_step=timed_step, duration=duration, reach=reach,
+                                            pinned_while_working=pinned, first_cause_open=cause_open,
+                                            later_deferral_open=deferral_open, reach_open=reach_open,
                                             stop_idle=bool(idle), stop_reason_answer=stop_reason_answer)
     if os.path.isfile(transcript_path):
         log(
@@ -229,6 +240,7 @@ def main():
                 "lever_candidate": lever,
                 "timed_step_candidate": timed_step,
                 "duration_candidate": duration,
+                "reach_candidate": reach,
                 "pinned_while_working": pinned,
                 "idle": idle,
                 "outside_terminal_client": outside_terminal,

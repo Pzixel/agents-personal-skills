@@ -3008,10 +3008,14 @@ _STOP_REASON_REASON = (
 _PROVEN_FORM = "`Proven: <cause> — <command or query>, <time> → <quoted fragment>; explains <X> of <Y>`"
 # Starts every first-cause reason; a later stop of the same turn finds it in the transcript (``first_cause_open``).
 FIRST_CAUSE_MARKER = REPLY_LINT_MARKER + " (first-cause)"
+# Lets a return that asks for the whole reply again stand beside returns that ask for an addendum only.
+_OVERRIDES_ADDENDUM = (
+    "this overrides \"do not repeat the reply\" and \"append "
+    "only the missing part\" in any other part of this return."
+)
 _FIRST_LINE_NEXT = (
     "The last message you send in this turn is the whole reply again, opening with that corrected first "
-    "paragraph; this overrides \"do not repeat the reply\" and \"append "
-    "only the missing part\" in any other part of this return."
+    "paragraph; " + _OVERRIDES_ADDENDUM
 )
 _FIRST_CAUSE_REASON = (
     FIRST_CAUSE_MARKER + " the first paragraph of the reply says what held, caused or broke something, and a cause "
@@ -3097,8 +3101,14 @@ def lever_candidate(reply):
     if (not _LEVER_WORD_RE.search(text) or not (_LEVER_RE.search(text) or _LEVER_UNEXPLAINED_RE.search(text))
             or _LEVER_CONSUMER_RE.search(text)):
         return ""
-    sentences = [s.strip() for s in _SENTENCE_BREAK_RE.split(text) if _LEVER_WORD_RE.search(s)]
-    return re.sub(r"\s+", " ", " ".join(sentences))[:LEVER_CHARS]
+    return _matching_sentences(text, _SENTENCE_BREAK_RE, _LEVER_WORD_RE, LEVER_CHARS)
+
+
+def _matching_sentences(text, split_re, match_re, cap, tail=False):
+    """The sentences of ``text`` (split by ``split_re``) that ``match_re`` finds, joined with whitespace squeezed and
+    cut to ``cap`` chars: the first ``cap``, or with ``tail`` the last."""
+    joined = re.sub(r"\s+", " ", " ".join(s.strip() for s in split_re.split(text) if match_re.search(s)))
+    return joined[-cap:] if tail else joined[:cap]
 
 
 # -- duration: a work estimate in days or weeks with no builder-run basis next to it (CASE-63, CASE-88) --
@@ -3141,9 +3151,7 @@ def duration_candidate(text):
     """The sentences of ``text`` that give a duration in days or weeks (``_DURATION_RE``, at most
     ``DURATION_CHARS``), else "": the cheap trigger of question F; whether it is a work estimate without a run
     basis is the judge's answer. Code and paths are blanked first."""
-    blanked = _blank_code_paths_quoted(text or "")
-    sentences = [s.strip() for s in _DURATION_SENTENCE_RE.split(blanked) if _DURATION_RE.search(s)]
-    return re.sub(r"\s+", " ", " ".join(sentences))[:DURATION_CHARS]
+    return _matching_sentences(_blank_code_paths_quoted(text or ""), _DURATION_SENTENCE_RE, _DURATION_RE, DURATION_CHARS)
 
 
 def ask_duration_candidate(tool_input):
@@ -3177,6 +3185,88 @@ _DURATION_QUESTION = (
     "estimate the text withdraws without giving it again in days or weeks, or a rule or an example. When unsure, "
     "answer false.\n\n"
 )
+
+
+# -- reach: a fact declared out of reach after one route failed, other routes untried (CASE-90) --
+
+# Starts every reach return; a later stop counts it (``reach_open``) apart from first-cause.
+REACH_MARKER = REPLY_LINT_MARKER + " (reach)"
+_REACH_REASON = (
+    REACH_MARKER + " the reply says a fact cannot be learned, or that only the owner can obtain or check it "
+    "(\"{sentence}\"). What is out of reach is the fact, not one route to it: a read that failed is one route. List "
+    "every other route to the same fact that you have not tried (another source of the same data, a search by the "
+    "exact name the earlier reads printed, a measurement of the material already in hand) and run each of them now. "
+    "The sentence stays in the reply only with the routes tried and the failure of each quoted; when a route "
+    "answers, the reply is rewritten from what it returned. The last message you send in this turn is the whole "
+    "reply again."
+)
+# Closes a joined return holding `reach` without `first-cause` (which carries the clause itself).
+_REACH_JOINED_NEXT = "The whole reply again: " + _OVERRIDES_ADDENDUM
+REACH_CHARS = 400
+_REACH_VERB = (r"(?:определить|узнать|установить|выяснить|проверить|получить|прочитать|достать|понять|найти"
+               r"|подтвердить|увидеть|открыть)")
+# Broad on purpose: any wording that a fact cannot be learned or that only the owner can get it; the judge decides.
+_REACH_RE = re.compile(
+    r"\bне\s+(?:удалось\s+|смог\w{0,2}\s+|могу\s+)?" + _REACH_VERB
+    + r"|" + _REACH_VERB + r"\s+(?:\S+\s+){0,3}?(?:нельзя|невозможно|я\s+не\s+могу)"
+    + r"|\b(?:нельзя|невозможно)\s+" + _REACH_VERB
+    + r"|только\s+(?:у\s+)?(?:вы|вас)\b"
+    + r"|\bсам\s+я\s+(?:\S+\s+){0,6}?не\s+могу|\bя\s+не\s+могу\s+(?:\S+\s+){0,3}?" + _REACH_VERB
+    + r"|\bбез\s+(?:\S+\s+){0,8}?не\s+" + _REACH_VERB
+    + r"|\bможно\s+(?:\S+\s+){0,3}?только\s+(?:по|через|на|у|в)\b"
+    + r"|у\s+меня\s+(?:\S+\s+)?нет\s+(?:доступа|возможности)|\bне\s+имею\s+доступа"
+    + r"|\bonly\s+(?:you|the\s+owner)\s+(?:can|could|will\s+be\s+able|have|has)\b"
+    + r"|\b(?:cannot|can'?t|can\s+not)\s+be\s+(?:determined|known|learned|verified|checked|confirmed|established|found)"
+    + r"|\b(?:cannot|can'?t|unable\s+to|no\s+way\s+to|(?:impossible|not\s+possible)\s+to)\s+"
+    r"(?:determine|tell|verify|know|confirm|check|find\s+out|learn)"
+    + r"|\bI\s+(?:cannot|can'?t|am\s+unable\s+to)\s+(?:read|access|check|verify|see|find\s+out|reach|open)"
+    + r"|\bI\s+(?:don'?t|do\s+not)\s+have\s+access",
+    re.IGNORECASE,
+)
+
+
+def reach_candidate(text):
+    """The sentences of ``text`` that may declare a fact out of reach (``_REACH_RE``; the last ``REACH_CHARS``, since
+    the closing sentence is the one that ends the turn), else "": the cheap trigger of question G. Code, URLs and
+    paths are blanked; quoted spans are kept (the judge excludes quoted rule text)."""
+    return _matching_sentences(_blank_code_paths(text or ""), _DURATION_SENTENCE_RE, _REACH_RE, REACH_CHARS, tail=True)
+
+
+def reach_return(candidate, verdict):
+    """The reach return when the trigger matched and the judge ``verdict`` says the reply declares a fact out of reach
+    without the other routes tried, its sentence slot filled with the judge's quoted sentence (else the candidate);
+    else None (no verdict: fail open)."""
+    if not (candidate and isinstance(verdict, dict) and verdict.get("reach") is True):
+        return None
+    sentence = str(verdict.get("reach_sentence") or "")
+    sentence = candidate if sentence.strip().lower() in ("", "none") else sentence
+    return _REACH_REASON.format(sentence=sentence.replace('"', "'"))
+
+
+_REACH_QUESTION = (
+    "QUESTION G, A FACT DECLARED OUT OF REACH. The reply has sentences of this shape: \"{sentence}\". Answer true when "
+    "the reply states that a fact cannot be learned, determined or checked (by the agent or at all), or that only the "
+    "owner can obtain, read or check it, and the reply does not list the other routes to that fact it tried, each "
+    "with how it failed (another source of the same data, a search, a measurement of material already in hand). One "
+    "failed route (a file not on this machine, a site that refused, a search that found nothing) is not such a list. "
+    "An action of the owner named as the only way to learn or check a fact (\"only you can test it in the game\", "
+    "\"the deciding check is a run on your machine\", \"send me the screenshot\") counts as true. Answer false when "
+    "the reply needs the owner's action itself rather than a fact it would reveal: an approval, a credential or key "
+    "the owner holds, a payment, a decision, a production write held for the owner's word, an `APPROVE <hash>` or "
+    "`! command` line; when the fact waits on an event or a date that has not happened yet; when the evidence no "
+    "longer exists and the reply says what removed it; when the reply explains a limitation of a product as the "
+    "answer to the owner's question about that product; when the sentence quotes rule text, case text or an "
+    "example; or when the reply already lists the routes tried with each one's failure. When unsure, answer "
+    "false.\n\n"
+)
+_REACH_KEYS = (", \"reach_sentence\": \"<the out-of-reach sentence quoted, at most 15 words, or none>\", "
+               "\"reach\": <true or false>")
+
+
+def reach_open(stop_feedback_texts):
+    """A later stop of this turn may run rule `reach`: some return of this turn exists and fewer than two carry
+    ``REACH_MARKER``. False with no feedback (an unreadable transcript closes it); the first stop does not ask."""
+    return _returns_open(stop_feedback_texts, REACH_MARKER, 2)
 
 
 # -- next-step trigger (a): the closing part of the reply names a step of the agent's own --
@@ -3225,11 +3315,16 @@ _NEXT_STEP_DECIDE_LABEL_RE = re.compile(
 _SENTENCE_BREAK_RE = re.compile(r"[.!?\n]")
 
 
-def _blank_code_paths_quoted(text):
-    """Length-preserving blanking of fenced code, URLs and absolute paths, then quoted spans."""
+def _blank_code_paths(text):
+    """Length-preserving blanking of fenced code, URLs and absolute paths."""
     for pattern in (_FENCE_RE, _URL_RE, _ABS_PATH_RE):
         text = pattern.sub(lambda m: " " * len(m.group(0)), text)
-    return _blank_quoted(text)
+    return text
+
+
+def _blank_code_paths_quoted(text):
+    """``_blank_code_paths``, then quoted spans."""
+    return _blank_quoted(_blank_code_paths(text))
 
 
 def next_step_sentence(reply):
@@ -3795,6 +3890,7 @@ JUDGE_PROMPT = (
     "{question_d}"
     "{question_e}"
     "{question_f}"
+    "{question_g}"
     "For each question, find the one sentence that makes it true. If none exists, or a NOT case covers it, "
     "the answer is false. When unsure, answer false.\n\n"
     "Respond with one JSON object only, no other text, sentences written before the booleans:\n"
@@ -3808,7 +3904,7 @@ JUDGE_PROMPT = (
     "\"timed_step_sentence\": \"<the timed step sentence quoted, at most 15 words, or none>\", "
     "\"timed_step\": <true or false>, "
     "\"duration_sentence\": \"<the duration sentence quoted, at most 15 words, or none>\", "
-    "\"duration\": <true or false>}}"
+    "\"duration\": <true or false>{reach_keys}}}"
 )
 _QUESTION_C = (
     "QUESTION C, OWN NEXT STEP. The reply's closing part names a step the agent itself will take "
@@ -3908,27 +4004,30 @@ def needs_judge(reply):
 
 
 def reply_lint_judge_needed(reply, stop_hook_active, later_deferral_open, next_step="", lever="", timed_step="",
-                            section=False, duration=""):
+                            section=False, duration="", reach="", reach_open=False):
     """The judge is called: a candidate, a stop-reason ``section`` (its reason is checked, not trusted) or
-    ``needs_judge``, and on a later stop only while ``later_deferral_open`` (the only judged rules there are the
-    deferral family)."""
+    ``needs_judge``; on a later stop while ``later_deferral_open`` (the deferral family) or for a ``reach`` candidate
+    while ``reach_open``."""
     if stop_hook_active and not later_deferral_open:
-        return False
-    return bool(next_step or lever or timed_step or section or duration) or needs_judge(reply)
+        return bool(reach and reach_open)
+    return bool(next_step or lever or timed_step or section or duration or reach) or needs_judge(reply)
 
 
-def judge_prompt(reply, next_step="", lever="", *, timed_step="", duration=""):
+def judge_prompt(reply, next_step="", lever="", *, timed_step="", duration="", reach=""):
     """The judge prompt for one final reply; the reply goes in as a JSON string. Question C is
     asked only for a next-step candidate (``next_step`` = its trigger sentence), question D only
     for a lever candidate (``lever`` = ``lever_candidate``), question E only for a timed-step candidate,
-    question F only for a duration candidate (``duration_candidate``)."""
+    question F only for a duration candidate (``duration_candidate``); question G and its two keys only for a reach
+    candidate (``reach_candidate``), so without one the prompt is the one the other rules were measured on."""
     question_c = _QUESTION_C.format(sentence=next_step.replace('"', "'")) if next_step else _NO_QUESTION_C
     question_d = _QUESTION_D.format(sentence=lever.replace('"', "'")) if lever else _NO_QUESTION_D
     question_e = _QUESTION_E.format(sentence=timed_step.replace('"', "'")) if timed_step else _NO_QUESTION_E
     question_f = (_DURATION_QUESTION.format(label="F", sentence=duration.replace('"', "'")) if duration
                   else _NO_QUESTION_F)
+    question_g = _REACH_QUESTION.format(sentence=reach.replace('"', "'")) if reach else ""
     return JUDGE_PROMPT.format(reply=json.dumps(reply, ensure_ascii=False), question_c=question_c,
-                               question_d=question_d, question_e=question_e, question_f=question_f)
+                               question_d=question_d, question_e=question_e, question_f=question_f,
+                               question_g=question_g, reach_keys=_REACH_KEYS if reach else "")
 
 
 def parse_judge_verdict(cli_stdout):
@@ -3953,6 +4052,8 @@ def parse_judge_verdict(cli_stdout):
         "timed_step_sentence": str(verdict.get("timed_step_sentence") or ""),
         "duration": verdict.get("duration") is True,
         "duration_sentence": str(verdict.get("duration_sentence") or ""),
+        "reach": verdict.get("reach") is True,
+        "reach_sentence": str(verdict.get("reach_sentence") or ""),
     }
 
 
@@ -3986,8 +4087,8 @@ def _timed_step_fired(verdict, timed_step):
 
 
 def reply_lint_decision(last_assistant_text, stop_hook_active, verdict=None, next_step="", lever="", *,
-                        timed_step="", duration="", pinned_while_working=False, first_cause_open=False,
-                        later_deferral_open=False, stop_idle=False, stop_reason_answer=False):
+                        timed_step="", duration="", reach="", pinned_while_working=False, first_cause_open=False,
+                        later_deferral_open=False, reach_open=False, stop_idle=False, stop_reason_answer=False):
     """Return the main session once when its final reply claims completion
     without an observation, or the judge ``verdict`` (``parse_judge_verdict``,
     None when no verdict exists) finds a plain-text hand-off to the owner or an
@@ -3999,7 +4100,10 @@ def reply_lint_decision(last_assistant_text, stop_hook_active, verdict=None, nex
     ``live_clocks``), the judge finds an own step at a time not yet arrived; or ``first_paragraph_cause`` finds a
     cause in the first paragraph or a `Proven:` line without its form (``first-cause``, no judge); or
     for a duration candidate (``duration`` = ``duration_candidate``), the judge finds a work duration in days or
-    weeks with no run basis (``duration_return``).
+    weeks with no run basis (``duration_return``); or for a reach candidate (``reach`` = ``reach_candidate``), the
+    judge finds a fact declared out of reach without the other routes tried (``reach_return``), on any stop; ``reach``
+    then replaces ``handoff`` in the same return (the routes run before a question to the owner), and a joined return
+    without first-cause closes with ``_REACH_JOINED_NEXT``.
     Rules add up.
     ``rules`` names every rule that fired. A hand-off does not fire when ``pinned_while_working``: the
     session has a non-empty open-question file and live work (``live_mechanisms`` or ``live_clocks``),
@@ -4011,9 +4115,10 @@ def reply_lint_decision(last_assistant_text, stop_hook_active, verdict=None, nex
     family (``deferral`` / ``next-step``, ``timed-step``) while ``later_deferral_open`` (no later-stop deferral
     return yet this turn) and the verdict does not say ``handoff`` (work waiting on the owner is not a deferral),
     its reason led by ``LATER_DEFERRAL_MARKER``; and first-cause while ``first_cause_open`` (fewer than two
-    first-cause returns this turn). handoff, claim, lever and duration are first-stop only; on a later stop that answers a
+    first-cause returns this turn); and reach while ``reach_open`` (fewer than two reach returns this turn).
+    handoff, claim, lever and duration are first-stop only; on a later stop that answers a
     stop-reason return (``stop_reason_answer_open``) a handoff verdict does not switch the deferral family off. So
-    reply-lint returns at most four times per turn: the first stop, two first-cause, one later deferral.
+    reply-lint returns at most six times per turn: the first stop, two first-cause, one later deferral, two reach.
     Stop-reason (first stop only): when ``stop_idle`` (an interactive main stop with nothing of the session live)
     and the reply has no stop-reason section (``stop_reason_section``), ``stop-reason`` is appended last.
     first-cause reads ``stop_reason_first_cause_text``."""
@@ -4030,13 +4135,15 @@ def reply_lint_decision(last_assistant_text, stop_hook_active, verdict=None, nex
                 fired.append(([r for r, _ in family], LATER_DEFERRAL_MARKER + joined[len(REPLY_LINT_MARKER):]))
         if first_cause_open:
             fired += [([r], m) for r, m in _first_cause_fired(cause_text, text)]
-        if not fired:
-            return {"decision": "allow", "rules": []}
-        return {"decision": "block", "rules": [r for rs, _ in fired for r in rs], "reason": " ".join(m for _, m in fired)}
+        reach_reason = reach_return(reach, verdict) if reach_open else None
+        if reach_reason:
+            fired.append((["reach"], reach_reason))
+        return _reach_joined([(r, m) for rs, m in fired for r in rs[:1]], [r for rs, _ in fired for r in rs])
     fired = []
+    reach_reason = reach_return(reach, verdict)
     if _has_done_claim(text) and not _OBSERVATION_RE.search(text):
         fired.append(("claim", _CLAIM_REASON))
-    if verdict and verdict["handoff"] and not pinned_while_working:
+    if verdict and verdict["handoff"] and not pinned_while_working and not reach_reason:
         fired.append(("handoff", _HANDOFF_REASON.format(sentence=verdict["sentence"].replace('"', "'"))))
     fired += _deferral_fired(verdict, next_step)
     if lever and verdict and verdict.get("lever"):
@@ -4044,12 +4151,24 @@ def reply_lint_decision(last_assistant_text, stop_hook_active, verdict=None, nex
     fired += _timed_step_fired(verdict, timed_step)
     if duration_return(duration, verdict):
         fired.append(("duration", _DURATION_REASON))
+    if reach_reason:
+        fired.append(("reach", reach_reason))
     fired += _first_cause_fired(cause_text, text)
     if stop_idle and not stop_reason_section(text)[1]:
         fired.append(("stop-reason", _STOP_REASON_REASON))
+    return _reach_joined(fired, [r for r, _ in fired])
+
+
+def _reach_joined(fired, rules):
+    """The reply-lint decision over (rule, reason) pairs: allow when none; a reach return joined with another rule's
+    and no first-cause one ends with ``_REACH_JOINED_NEXT``, so its "whole reply again" wins over "append only the
+    missing part"."""
     if not fired:
         return {"decision": "allow", "rules": []}
-    return {"decision": "block", "rules": [r for r, _ in fired], "reason": " ".join(m for _, m in fired)}
+    reasons = [m for _, m in fired]
+    if "reach" in rules and len(fired) > 1 and "first-cause" not in rules:
+        reasons.append(_REACH_JOINED_NEXT)
+    return {"decision": "block", "rules": rules, "reason": " ".join(reasons)}
 
 
 # -- brief gate: a delegate's budget goes to the deliverable, not to discovery --

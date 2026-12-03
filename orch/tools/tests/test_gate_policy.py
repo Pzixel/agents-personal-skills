@@ -2110,7 +2110,8 @@ class HandoffJudgeTest(unittest.TestCase):
                 gate_policy.parse_judge_verdict(self._cli(result)),
                 {"handoff": True, "sentence": "Your call.", "deferral": False, "deferral_sentence": "none",
                  "next_step": False, "next_step_sentence": "none", "lever": False, "lever_sentence": "",
-                 "timed_step": False, "timed_step_sentence": "", "duration": False, "duration_sentence": ""},
+                 "timed_step": False, "timed_step_sentence": "", "duration": False, "duration_sentence": "",
+                 "reach": False, "reach_sentence": ""},
                 result,
             )
 
