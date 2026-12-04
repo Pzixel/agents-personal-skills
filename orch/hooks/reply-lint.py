@@ -32,7 +32,9 @@ reply without the section.
 Duration (first stop only): a reply naming days or weeks (gate_policy.duration_candidate, a broad trigger) goes to
 the judge, whose question F decides whether it gives a work duration with no run basis (gate_policy.duration_return,
 shared with ask-existing-gate); then it is returned with the re-derivation text.
-Reach (any stop, twice per turn): a reply with an out-of-reach wording (gate_policy.reach_candidate over the whole
+Reach (any stop, twice per turn): in a turn of at most gate_policy.REACH_MAX_CALLS own tool calls since the last
+owner message (gate_policy.turn_calls over the transcript tail; over it no question G is asked), a reply with an
+out-of-reach wording (gate_policy.reach_candidate over the whole
 reply, stop-reason section included) goes to the judge, whose question G decides whether it declares a fact out of
 reach without the other routes tried (gate_policy.reach_return); the matched sentence is logged. A judge error, timeout or
 unparsable verdict passes the reply (fail open) and is logged; every record
@@ -71,6 +73,8 @@ JUDGE_ENV = "REPLY_LINT_JUDGE"
 ENTRYPOINT_ENV, ATTENDED_ENTRYPOINT = "CLAUDE_CODE_ENTRYPOINT", "cli"
 # 5 s under the hook's 30 s timeout; sized from the judge wall time in decisions/lever-starts-from-who-consumes-the-work.md.
 JUDGE_TIMEOUT_S = 25
+# The tail read for the reach count: from the largest read the 49 stored reach returns needed (740 KiB, median 133).
+TURN_TAIL_BYTES = 8 << 20
 JUDGE_ARGS = model_judge.judge_args("haiku", "You classify one reply. Respond with JSON only.")
 
 
@@ -126,6 +130,15 @@ def stop_feedback(transcript):
         return transcript_scan.stop_feedback_this_turn(transcript.entries())
     except Exception:
         return []
+
+
+def turn_calls(transcript_path):
+    """The turn's own tool calls (gate_policy.turn_calls) from the transcript tail, read newest first only back to the
+    owner message or to one call over the reach threshold; 0 without a transcript (a probe)."""
+    if not os.path.isfile(transcript_path):
+        return 0
+    tail = transcript_scan.entries_from_end(transcript_path, TURN_TAIL_BYTES)
+    return gate_policy.turn_calls(tail, ceiling=gate_policy.REACH_MAX_CALLS + 1)
 
 
 def judge(text, next_step="", lever="", timed_step="", duration="", reach=""):
@@ -207,9 +220,11 @@ def main():
             duration = "" if stop_hook_active else gate_policy.duration_candidate(text)
         except Exception as exc:  # the reply passes; the failure is logged
             scan_error = "%s: %s" % (type(exc).__name__, exc)
+    reach_calls = None
     if not stop_hook_active or reach_open:
         try:
-            reach = gate_policy.reach_candidate(text)
+            reach_calls = turn_calls(transcript_path)
+            reach = gate_policy.reach_candidate(text, reach_calls)
         except Exception as exc:  # the reply passes; the failure is logged
             scan_error = "%s: %s" % (type(exc).__name__, exc)
     run_judge = gate_policy.reply_lint_judge_needed(text, stop_hook_active, deferral_open, next_step, lever,
@@ -241,6 +256,7 @@ def main():
                 "timed_step_candidate": timed_step,
                 "duration_candidate": duration,
                 "reach_candidate": reach,
+                "reach_turn_calls": reach_calls,
                 "pinned_while_working": pinned,
                 "idle": idle,
                 "outside_terminal_client": outside_terminal,

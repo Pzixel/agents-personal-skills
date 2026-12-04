@@ -58,21 +58,91 @@ class ReachCandidateTest(unittest.TestCase):
                      "It can only be verified on your machine.",
                      "I have no access to the vault."):
             with self.subTest(text=text):
-                self.assertNotEqual(gate_policy.reach_candidate("Таблица ниже.\n" + text), "")
+                self.assertNotEqual(gate_policy.reach_candidate("Таблица ниже.\n" + text, 0), "")
 
     def test_reply_without_such_wording_is_no_candidate(self):
-        self.assertEqual(gate_policy.reach_candidate("Таблица ниже. Тесты прошли: 1036 OK, 27 s."), "")
+        self.assertEqual(gate_policy.reach_candidate("Таблица ниже. Тесты прошли: 1036 OK, 27 s.", 0), "")
 
     def test_wording_inside_a_code_block_is_no_candidate(self):
-        self.assertEqual(gate_policy.reach_candidate("Пример:\n```\nonly you can check it\n```\nГотово, 3 OK."), "")
+        self.assertEqual(gate_policy.reach_candidate("Пример:\n```\nonly you can check it\n```\nГотово, 3 OK.", 0), "")
 
     def test_wording_inside_quotes_stays_a_candidate(self):
-        self.assertNotEqual(gate_policy.reach_candidate('Итог: «прочитать их можете только вы».'), "")
+        self.assertNotEqual(gate_policy.reach_candidate('Итог: «прочитать их можете только вы».', 0), "")
 
     def test_long_reply_keeps_its_closing_sentence(self):
         early = " ".join("Пункт %d: это нельзя проверить локально, а можно только по логам." % i for i in range(20))
-        candidate = gate_policy.reach_candidate(early + "\n\nИтог: прочитать файл можете только вы.")
+        candidate = gate_policy.reach_candidate(early + "\n\nИтог: прочитать файл можете только вы.", 0)
         self.assertTrue(candidate.endswith("прочитать файл можете только вы"), candidate[-80:])
+
+
+def _owner(text):
+    return {"type": "user", "origin": {"kind": "human"}, "message": {"role": "user", "content": text}}
+
+
+def _calls(*names):
+    return {"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "id": "t%d" % k, "name": n, "input": {}} for k, n in enumerate(names)]}}
+
+
+def _injected(text, meta=False):
+    entry = {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": text}]}}
+    return dict(entry, isMeta=True) if meta else entry
+
+
+def _count(*entries, ceiling=None):
+    return gate_policy.turn_calls(reversed(entries), ceiling=ceiling)
+
+
+class TurnCallsTest(unittest.TestCase):
+    def test_calls_since_the_owner_message_are_counted(self):
+        self.assertEqual(_count(_calls("Bash", "Bash"), _owner("а дальше?"), _calls("Read", "Grep", "Agent")), 3)
+
+    def test_asking_notifying_and_list_keeping_calls_are_not_counted(self):
+        self.assertEqual(_count(_owner("почему?"), _calls("Bash", "AskUserQuestion", "PushNotification", "TodoWrite")),
+                         1)
+
+    def test_injected_user_lines_do_not_start_a_turn(self):
+        injected = (_injected("Stop hook feedback:\nreply-lint: (reach) ...", meta=True),
+                    _injected("<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>"),
+                    _injected("Base directory for this skill: /x\n# Skill", meta=True),
+                    _injected("[Image: source: /tmp/shot.png]", meta=True),
+                    {"type": "attachment", "attachment": {"type": "queued_command", "origin": {"kind": "task-notification"},
+                                                          "prompt": "<task-notification> done"}})
+        for line in injected:
+            with self.subTest(line=line):
+                self.assertEqual(_count(_owner("почему?"), _calls("Bash", "Bash"), line, _calls("Read")), 3)
+
+    def test_typed_message_opening_with_a_pasted_image_starts_a_turn(self):
+        self.assertEqual(_count(_calls("Bash", "Bash"), _owner("[Image #2] вот другая броня"), _calls("Read")), 1)
+
+    def test_owner_message_queued_mid_turn_starts_a_turn(self):
+        queued = {"type": "attachment", "attachment": {"type": "queued_command", "origin": {"kind": "human"},
+                                                       "prompt": "а в процентах?"}}
+        self.assertEqual(_count(_owner("сколько?"), _calls("Bash", "Bash"), queued, _calls("Read")), 1)
+
+    def test_subagent_entries_are_not_the_main_sessions_calls(self):
+        self.assertEqual(_count(_owner("почему?"), _calls("Bash"), dict(_calls("Bash", "Read"), isSidechain=True)), 1)
+
+    def test_ceiling_stops_the_read_before_the_owner_message(self):
+        def newest_first():
+            yield _calls("Bash", "Bash", "Bash")
+            yield _calls("Read", "Read", "Read")
+            raise AssertionError("read past the ceiling")
+        self.assertEqual(gate_policy.turn_calls(newest_first(), ceiling=6), 6)
+
+
+class ReachGateTest(unittest.TestCase):
+    def test_wording_is_a_candidate_up_to_five_calls_and_not_above(self):
+        self.assertEqual((gate_policy.reach_candidate(WITNESS, 5) != "", gate_policy.reach_candidate(WITNESS, 6)),
+                         (True, ""))
+
+    def test_stop_over_the_gate_gets_no_question_g_and_no_return(self):
+        reach = gate_policy.reach_candidate(WITNESS, 6)
+        self.assertEqual((gate_policy.reply_lint_judge_needed("Таблица ниже.", True, False, reach=reach,
+                                                              reach_open=True),
+                          "QUESTION G" in gate_policy.judge_prompt(WITNESS, reach=reach),
+                          gate_policy.reply_lint_decision(WITNESS, False, _verdict(True), reach=reach)["rules"]),
+                         (False, False, []))
 
 
 class ReachJudgeTest(unittest.TestCase):

@@ -153,10 +153,10 @@ _OLD_LAUNCH_RE = re.compile(
 )
 
 
-def main_transcripts(days, skip_dir=None):
-    """Main-session transcripts of every account modified in the last ``days`` days, minus the
-    project directories ``skip_dir`` matches."""
-    cutoff = time.time() - days * 86400
+def main_transcripts(days, skip_dir=None, until=None):
+    """Main-session transcripts of every account modified in the ``days`` days before ``until`` (epoch seconds; now
+    when None) or later, minus the project directories ``skip_dir`` matches."""
+    cutoff = (time.time() if until is None else until) - days * 86400
     roots = [os.path.expanduser("~/.claude/projects")] + glob.glob(
         os.path.expanduser("~/.claude-accounts/*/projects"))
     paths = set()
@@ -1004,14 +1004,17 @@ _PROJECT_ROOTS = [os.path.expanduser("~/.claude/projects")] + glob.glob(os.path.
 
 
 def _reply_at(session, line):
-    """(session id, assistant text) of the transcript line ``line`` of the session whose id starts with ``session``;
-    text "" when the file or the line is missing or holds no assistant text."""
+    """(session id, assistant text, the turn's own calls at that line) of the transcript line ``line`` of the session
+    whose id starts with ``session``; text "" and calls None when the file or the line is missing, text "" when the
+    line holds no assistant text."""
     paths = sorted({p for root in _PROJECT_ROOTS for p in glob.glob(os.path.join(root, "*", session + "*.jsonl"))})
     for path in paths[:1]:
-        for number, _, entry in transcript.numbered_entries(path):
+        numbered = transcript.numbered_entries(path)
+        for k, (number, _, entry) in enumerate(numbered):
             if number == line:
-                return os.path.basename(path)[:-6], _entry_text(entry) if entry.get("type") == "assistant" else ""
-    return session, ""
+                calls = g.turn_calls(e for _, _, e in reversed(numbered[: k + 1]))
+                return os.path.basename(path)[:-6], _entry_text(entry) if entry.get("type") == "assistant" else "", calls
+    return session, "", None
 
 
 REACH_DRAWS = 3
@@ -1021,30 +1024,40 @@ _REACH_CLASSES = (("must", True), ("not", False), ("unsure", False), ("not_caugh
 
 def _reach_sets(pool, answer):
     """Question G on the labelled replies of ``reach_labels.json`` in ``REACH_DRAWS`` fresh draws (run tags
-    ``draw-<n>``): per class the replies judged, without a trigger candidate and without text (transcript absent here)
-    apart, the draws true of all draws, and each judged reply as true in n of the draws with the judge's sentence."""
+    ``draw-<n>``), under the gate: per class the replies judged, over the gate, without a wording and without text
+    (transcript absent here) apart; the draws true of all draws, and for a must-return class the recall over every
+    member (a reply over the gate or without a wording counts as not returned); each reply with its calls."""
     with open(_REACH_LABELS, encoding="utf-8") as fh:
         labels = json.load(fh)
     rows = {name: [_reply_at(s, line) + (line,) for s, line in labels[name]] for name, _ in _REACH_CLASSES}
+
+    def candidate(text, calls):
+        return g.reach_candidate(text, calls) if text else ""
     futures = {(text, d): pool.submit(answer, text, ("", g.lever_candidate(text), "", g.duration_candidate(text),
-                                                     g.reach_candidate(text)), "draw-%d" % d)
-               for name, _ in _REACH_CLASSES for _, text, _ in rows[name] if text and g.reach_candidate(text)
+                                                     candidate(text, calls)), "draw-%d" % d)
+               for name, _ in _REACH_CLASSES for _, text, calls, _ in rows[name] if candidate(text, calls)
                for d in range(1, REACH_DRAWS + 1)}
     for name, want in _REACH_CLASSES:
         judged = [r for r in rows[name] if (r[1], 1) in futures]
-        verdicts = [[futures[(text, d)].result() for d in range(1, REACH_DRAWS + 1)] for _, text, _ in judged]
+        gated = [r for r in rows[name] if r[1] and g.reach_candidate(r[1], 0) and (r[1], 1) not in futures]
+        verdicts = [[futures[(text, d)].result() for d in range(1, REACH_DRAWS + 1)] for _, text, _, _ in judged]
         trues = [sum(isinstance(v, dict) and v["reach"] for v in vs) for vs in verdicts]
-        print("set %s (%s): %d replies, judged %d, no candidate %d, no text %d; true in %d of %d draws" % (
-            name, {True: "must return", False: "must pass", None: "either"}[want], len(rows[name]), len(judged),
-            sum(1 for r in rows[name] if r[1] and (r[1], 1) not in futures), sum(1 for r in rows[name] if not r[1]),
-            sum(trues), REACH_DRAWS * len(judged)))
-        for (session, text, line), vs, n_true in zip(judged, verdicts, trues):
+        recall = (", returned in %d of %d draws over all %d members" % (sum(trues), REACH_DRAWS * len(rows[name]),
+                                                                         len(rows[name])) if want else "")
+        print("set %s (%s): %d replies, judged %d, over the gate %d, no candidate %d, no text %d; true in %d of %d "
+              "draws%s" % (name, {True: "must return", False: "must pass", None: "either"}[want], len(rows[name]),
+                           len(judged), len(gated), sum(1 for r in rows[name] if r[1] and not g.reach_candidate(r[1], 0)),
+                           sum(1 for r in rows[name] if not r[1]), sum(trues), REACH_DRAWS * len(judged), recall))
+        for (session, text, calls, line), vs, n_true in zip(judged, verdicts, trues):
             sentence = next((v["reach_sentence"] for v in vs if isinstance(v, dict) and v["reach"]), "")
             errors = sum(not isinstance(v, dict) for v in vs)
-            print("  %s L%d true %d of %d%s | %s" % (session[:8], line, n_true, REACH_DRAWS,
-                                                    ", judge errors %d" % errors if errors else "", sentence[:120]))
-        for session, text, line in rows[name]:
-            if (text, 1) not in futures:
+            print("  %s L%d calls %d true %d of %d%s | %s" % (session[:8], line, calls, n_true, REACH_DRAWS,
+                                                             ", judge errors %d" % errors if errors else "",
+                                                             sentence[:120]))
+        for session, text, calls, line in gated:
+            print("  %s L%d over the gate (calls %d)" % (session[:8], line, calls))
+        for session, text, calls, line in rows[name]:
+            if not (text and g.reach_candidate(text, 0)):
                 print("  %s L%d %s" % (session[:8], line, "no candidate" if text else "no text"))
 
 
@@ -1053,21 +1066,31 @@ def _hook_candidates(text, entries, stop, later, deferral_open):
     stop; at a later stop next-step and timed-step only while the deferral budget is open, and reach."""
     if not later:
         return _first_stop_candidates(text, entries, stop)
-    reach_c = g.reach_candidate(text)
+    reach_c = g.reach_candidate(text, _calls_at(entries, stop))
     if not deferral_open:
         return "", "", "", "", reach_c
     next_c, _, timed_c, _, _ = _first_stop_candidates(text, entries, stop)
     return next_c, "", timed_c, "", reach_c
 
 
-def _reach_stops(days, counts=None):
+def _window(days, until=None):
+    """(start, end) epoch seconds of the ``days`` days before ``until`` (an ISO time, UTC when it has no zone; now
+    when None), and ``until`` as epoch seconds (None for now)."""
+    end = (datetime.datetime.now(datetime.timezone.utc) if until is None
+           else datetime.datetime.fromisoformat(until.replace("Z", "+00:00")))
+    end = (end if end.tzinfo else end.replace(tzinfo=datetime.timezone.utc)).timestamp()
+    return end - days * 86400, end, None if until is None else end
+
+
+def _reach_stops(days, counts=None, until=None):
     """Every stop (first and later) of every turn of the owner sessions in the window whose reply has a reach
-    candidate, as a dict: stamp, path, stop, turn, later, text, cands (``_hook_candidates``), deferral_open, section
-    (the hook's stop-reason argument). ``counts`` (a Counter) gains stops, first and later stops, stops and candidates
-    per day."""
-    cut = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)).isoformat()
+    candidate under the gate (``gate_policy.reach_candidate`` with the turn's calls), as a dict: stamp, path, stop,
+    turn, later, text, calls, cands (``_hook_candidates``), deferral_open, section (the hook's stop-reason argument).
+    ``counts`` (a Counter) gains stops, first and later stops, stops and candidates per day, and ``wording`` (stops
+    whose wording matches whatever the calls)."""
+    cut, end, until_s = _window(days, until)
     counts = collections.Counter() if counts is None else counts
-    for path in main_transcripts(days, _SUBJECT_DIR_RE):
+    for path in main_transcripts(days, _SUBJECT_DIR_RE, until_s):
         entries = transcript.entries_of(path)
         if _subject_session(entries):
             continue
@@ -1075,18 +1098,22 @@ def _reach_stops(days, counts=None):
             for k, stop in enumerate(stops):
                 entry = entries[stop][1]
                 stamp = str(entry.get("timestamp") or "")
-                if stamp < cut:
+                if not cut <= (transcript.epoch(stamp) or 0) < end:
                     continue
                 counts["stops"] += 1
                 counts["stops " + stamp[:10]] += 1
                 counts["first stops" if k == 0 else "later stops"] += 1
                 text = _entry_text(entry)
-                if not g.reach_candidate(text):
+                if not g.reach_candidate(text, 0):
+                    continue
+                counts["wording"] += 1
+                calls = _calls_at(entries, stop)
+                if not g.reach_candidate(text, calls):
                     continue
                 counts["candidates " + stamp[:10]] += 1
                 open_ = k > 0 and g.later_deferral_open(transcript.stop_feedback_this_turn(entries[: stop + 1]))
                 yield {"stamp": stamp, "path": path, "stop": stop, "turn": (path, stops[0]), "later": k > 0,
-                       "text": text, "cands": _hook_candidates(text, entries, stop, k > 0, open_),
+                       "text": text, "calls": calls, "cands": _hook_candidates(text, entries, stop, k > 0, open_),
                        "deferral_open": open_,
                        "section": bool(g.stop_reason_section(text)[1]) and entry.get("entrypoint") == "cli"}
 
@@ -1103,7 +1130,22 @@ def _judged_by(policy, row, reach_rule):
                                           section=row["section"], **extra)
 
 
-def reach(days, judge=False, returns_out="reach-returns.tsv"):
+def reach_stored(path):
+    """The gate applied to the stored returns of an earlier ungated run (the TSV ``reach`` writes): each row's calls
+    at its transcript line (``_reply_at``), and the rows at ``REACH_MAX_CALLS`` or fewer printed (session, line,
+    calls, sentence); no judge draw."""
+    with open(path, encoding="utf-8") as fh:
+        stored = list(csv.DictReader(fh, delimiter="\t"))
+    rows = [(r, _reply_at(r["session"], int(r["line"]))[2]) for r in stored]
+    kept = [(r, calls) for r, calls in rows if calls is not None and calls <= g.REACH_MAX_CALLS]
+    print("stored returns %d, transcript missing %d, under the gate (calls <= %d) %d" % (
+        len(rows), sum(calls is None for _, calls in rows), g.REACH_MAX_CALLS, len(kept)))
+    for r, calls in kept:
+        print("gated %s %s L%s calls %d | %s" % (r["stamp"][:16], r["session"][:8], r["line"], calls,
+                                                (r["sentence"] or r["candidate"])[:160]))
+
+
+def reach(days, judge=False, returns_out="reach-returns.tsv", until=None):
     """Backtest of the reply-lint `reach` rule on every stop (first and later) of every turn of the owner sessions in
     the window: trigger candidates per day and the judge calls they add (stops the hook judges only for the reach
     candidate, ``_judged_by``). With ``judge``, the hook's judge with the prompt the hook builds at that stop
@@ -1112,16 +1154,17 @@ def reach(days, judge=False, returns_out="reach-returns.tsv"):
     the labelled sets in ``REACH_DRAWS`` draws (``_reach_sets``)."""
     from concurrent.futures import ThreadPoolExecutor
     counts, rows = collections.Counter(), []
-    for row in _reach_stops(days, counts):
+    for row in _reach_stops(days, counts, until):
         row["added"] = not _judged_by(g, row, False)
         row["got"] = "-"
         rows.append(row)
     days_seen = [k[len("stops "):] for k in counts if k.startswith("stops 2")]
     per_day = {d: counts["candidates " + d] for d in sorted(days_seen)}
     added = collections.Counter(r["stamp"][:10] for r in rows if r["added"])
-    print("stops %d (first %d, later %d), candidates %d (at later stops %d), added judge calls %d" % (
-        counts["stops"], counts["first stops"], counts["later stops"], len(rows), sum(r["later"] for r in rows),
-        sum(r["added"] for r in rows)))
+    print("stops %d (first %d, later %d), wording matched %d, candidates under the gate (calls <= %d; the pool left "
+          "for the judge) %d (at later stops %d), added judge calls %d" % (
+              counts["stops"], counts["first stops"], counts["later stops"], counts["wording"], g.REACH_MAX_CALLS,
+              len(rows), sum(r["later"] for r in rows), sum(r["added"] for r in rows)))
     print("candidates per day:", per_day)
     print("added judge calls a day over %d days: mean %.1f, peak %d (%s)" % (
         len(per_day), sum(added.values()) / max(len(per_day), 1), max(added.values(), default=0),
@@ -1148,14 +1191,15 @@ def reach(days, judge=False, returns_out="reach-returns.tsv"):
                                            len(returns), sum(r["got"]["handoff"] for r in returns)))
     print("returns per day:", dict(sorted(collections.Counter(r["stamp"][:10] for r in returns).items())))
     with open(returns_out, "w", encoding="utf-8") as fh:
-        fh.write("stamp\tsession\tproject\tline\tstop\tsentence\tcandidate\n")
+        fh.write("stamp\tsession\tproject\tline\tstop\tcalls\tsentence\tcandidate\n")
         for r in sorted(returns, key=lambda r: r["stamp"]):
             line = transcript.numbered_entries(r["path"])[r["stop"]][0]
             cells = [r["stamp"][:19], os.path.basename(r["path"])[:-6], os.path.basename(os.path.dirname(r["path"])),
-                     str(line), "later" if r["later"] else "first", r["got"]["reach_sentence"], r["cands"][4]]
+                     str(line), "later" if r["later"] else "first", str(r["calls"]), r["got"]["reach_sentence"],
+                     r["cands"][4]]
             fh.write("\t".join(re.sub(r"\s+", " ", c) for c in cells) + "\n")
-            print("return %s %s L%s %s | %s" % (cells[0][:16], cells[1], cells[3], cells[4],
-                                                (cells[5] or cells[6])[:160]))
+            print("return %s %s L%s %s calls %s | %s" % (cells[0][:16], cells[1][:8], cells[3], cells[4], cells[5],
+                                                         (cells[6] or cells[7])[:160]))
     print("returns written to", returns_out)
     with ThreadPoolExecutor(8) as pool:
         _reach_sets(pool, answer)
@@ -1240,7 +1284,12 @@ def _first_stop_candidates(text, entries, stop):
     lever_c, next_c, timed_c = g.lever_candidate(text), g.next_step_sentence(text), g.timed_step_sentence(text)
     if next_c or timed_c:
         next_c, timed_c = g.exempt_candidates(next_c, timed_c, _facts_at(entries, stop))
-    return next_c, lever_c, timed_c, g.duration_candidate(text), g.reach_candidate(text)
+    return next_c, lever_c, timed_c, g.duration_candidate(text), g.reach_candidate(text, _calls_at(entries, stop))
+
+
+def _calls_at(entries, stop):
+    """``gate_policy.turn_calls`` at the stop ``stop`` of ``entries`` ((raw, entry) pairs), exact."""
+    return g.turn_calls(entry for _, entry in reversed(entries[: stop + 1]))
 
 
 def judge_control(days, cap, policy_path, out, run_tag="", reach_only=False):
@@ -1638,8 +1687,11 @@ def main():
         return stop_reason(int(sys.argv[2]) if len(sys.argv) > 2 else 14)
     if sys.argv[1] == "reach":
         args = sys.argv[2:]
+        opt = {k: args[args.index(k) + 1] for k in ("--returns", "--until", "--stored") if k in args}
+        if "--stored" in opt:
+            reach_stored(opt["--stored"])
         return reach(int(args[0]) if args and args[0].isdigit() else 14, judge="judge" in args,
-                     returns_out=args[args.index("--returns") + 1] if "--returns" in args else "reach-returns.tsv")
+                     returns_out=opt.get("--returns", "reach-returns.tsv"), until=opt.get("--until"))
     if sys.argv[1] == "duration":
         return duration(int(sys.argv[2]) if len(sys.argv) > 2 else 14, judge="judge" in sys.argv[3:])
     if sys.argv[1] == "background-watch":

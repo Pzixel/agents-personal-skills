@@ -131,6 +131,11 @@ class Trigger(unittest.TestCase):
                    queued_owner_message("а в процентах?")]
         self.assertFalse(fires(entries, "Около 95 % от всех."))
 
+    def test_typed_message_opening_with_a_pasted_image_starts_a_new_owner_turn(self):
+        entries = [owner("сколько?"), call("q1", "Bash", {"command": WARM_QUERY}), result("q1", "3012345"),
+                   reply("3 млн"), owner("[Image #1] а тут?", uuid="o2")]
+        self.assertFalse(fires(entries, "Около 95 % от всех."))
+
     def test_compaction_summary_is_not_an_owner_message(self):
         entries = [owner("сколько?"), call("q1", "Bash", {"command": WARM_QUERY}), result("q1", "3012345"),
                    compaction_summary()]

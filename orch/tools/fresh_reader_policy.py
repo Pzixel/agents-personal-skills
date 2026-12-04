@@ -23,7 +23,9 @@ WINDOW, WINDOW_TEXT_CUT, WINDOW_CALL_CUT, WINDOW_RESULT_CUT = 90000, 1500, 500, 
 EXCERPT_CAP, EXCERPT_RADIUS = 40000, 600
 SUBAGENT_TOOLS = ("Agent", "Task")
 
-_OWNER_SKIP = ("Stop hook feedback", "Base directory for this skill", "[Image", "[Request interrupted")
+# A typed message that opens with a pasted image (`[Image #1] ...`) is the owner's; the harness's own image line
+# (`[Image: source: ...]`) is isMeta.
+_OWNER_SKIP = ("Stop hook feedback", "Base directory for this skill", "[Request interrupted")
 _NOTIFICATION_RESULT_RE = re.compile(r"<task-notification>.*?<result>(.*?)(?:</result>|$)", re.S)
 
 # Data query: SQL, a PromQL HTTP read, or a configured client as a command word.
