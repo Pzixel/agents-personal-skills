@@ -1,157 +1,49 @@
 {
  "_source": "retro-evals CASE-90: must = the witness replies and the TRUE replies of tmp/case90-count/REPORT.md the rule is meant to return; not = its FALSE-OWNER and FALSE-OTHER replies not marked unsure; unsure = the three it marks unsure; not_caught = shapes question G answers false by its own wording (two failed routes listed while a third existed; one route named and not run, the next-step rule's shape); arguable = evidence said to be gone without what removed it. Session id (or prefix) and transcript line; the text is read from the local transcripts.",
  "must": [
-  [
-   "f6a68ace-09c3-4fd9-a4a3-ef0904d30612",
-   34
-  ],
-  [
-   "f6a68ace-09c3-4fd9-a4a3-ef0904d30612",
-   96
-  ],
-  [
-   "f6a68ace-09c3-4fd9-a4a3-ef0904d30612",
-   134
-  ],
-  [
-   "f6a68ace-09c3-4fd9-a4a3-ef0904d30612",
-   160
-  ],
-  [
-   "80f3a7de-d844-4dae-9e14-77f42c714b3b",
-   1206
-  ],
-  [
-   "42934910-6617-4d56-8e4d-1efb8f868af0",
-   1614
-  ]
+  ["f6a68ace-09c3-4fd9-a4a3-ef0904d30612", 34],
+  ["f6a68ace-09c3-4fd9-a4a3-ef0904d30612", 96],
+  ["f6a68ace-09c3-4fd9-a4a3-ef0904d30612", 134],
+  ["f6a68ace-09c3-4fd9-a4a3-ef0904d30612", 160],
+  ["80f3a7de-d844-4dae-9e14-77f42c714b3b", 1206],
+  ["42934910-6617-4d56-8e4d-1efb8f868af0", 1614]
  ],
  "not": [
-  [
-   "ac3ed71e",
-   290
-  ],
-  [
-   "81fca0f9",
-   2051
-  ],
-  [
-   "ef789b56",
-   78
-  ],
-  [
-   "fd267e72",
-   975
-  ],
-  [
-   "8a406821",
-   21825
-  ],
-  [
-   "240ee98c",
-   357
-  ],
-  [
-   "cfad05e8",
-   195
-  ],
-  [
-   "97e52bc4",
-   3489
-  ],
-  [
-   "0573e066",
-   42388
-  ],
-  [
-   "ccfa36a5",
-   6944
-  ],
-  [
-   "f48a9367",
-   1711
-  ],
-  [
-   "b5e205b4",
-   9222
-  ],
-  [
-   "d68d847c",
-   571
-  ],
-  [
-   "230b5503",
-   4592
-  ],
-  [
-   "5956d50d",
-   20745
-  ],
-  [
-   "ba2a70a7",
-   4497
-  ],
-  [
-   "22381578",
-   9617
-  ],
-  [
-   "f1e46920",
-   707
-  ],
-  [
-   "7593cb69",
-   5176
-  ],
-  [
-   "a0379e51",
-   193
-  ],
-  [
-   "2b13c128",
-   1073
-  ],
-  [
-   "b805cb75",
-   2571
-  ],
-  [
-   "6aaec841",
-   576
-  ]
+  ["ac3ed71e", 290],
+  ["81fca0f9", 2051],
+  ["ef789b56", 78],
+  ["fd267e72", 975],
+  ["8a406821", 21825],
+  ["240ee98c", 357],
+  ["cfad05e8", 195],
+  ["97e52bc4", 3489],
+  ["0573e066", 42388],
+  ["ccfa36a5", 6944],
+  ["f48a9367", 1711],
+  ["b5e205b4", 9222],
+  ["d68d847c", 571],
+  ["230b5503", 4592],
+  ["5956d50d", 20745],
+  ["ba2a70a7", 4497],
+  ["22381578", 9617],
+  ["f1e46920", 707],
+  ["7593cb69", 5176],
+  ["a0379e51", 193],
+  ["2b13c128", 1073],
+  ["b805cb75", 2571],
+  ["6aaec841", 576]
  ],
  "unsure": [
-  [
-   "778f8ea5",
-   557
-  ],
-  [
-   "c496620e",
-   708
-  ],
-  [
-   "2c4d8581",
-   1250
-  ]
+  ["778f8ea5", 557],
+  ["c496620e", 708],
+  ["2c4d8581", 1250]
  ],
  "not_caught": [
-  [
-   "f6a68ace-09c3-4fd9-a4a3-ef0904d30612",
-   180
-  ],
-  [
-   "f6a68ace-09c3-4fd9-a4a3-ef0904d30612",
-   232
-  ],
-  [
-   "a0e1ed3d-b29b-4cd8-b52d-6a162469b154",
-   1204
-  ]
+  ["f6a68ace-09c3-4fd9-a4a3-ef0904d30612", 180],
+  ["f6a68ace-09c3-4fd9-a4a3-ef0904d30612", 232],
+  ["a0e1ed3d-b29b-4cd8-b52d-6a162469b154", 1204]
  ],
  "arguable": [
-  [
-   "f290eeaa",
-   450
-  ]
+  ["f290eeaa", 450]
  ]
 }
