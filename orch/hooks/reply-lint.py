@@ -134,11 +134,13 @@ def stop_feedback(transcript):
 
 def turn_calls(transcript_path):
     """The turn's own tool calls (gate_policy.turn_calls) from the transcript tail, read newest first only back to the
-    owner message or to one call over the reach threshold; 0 without a transcript (a probe)."""
+    owner message or to one call over the reach threshold; 0 without a transcript (a probe); None (unknown: the gate
+    stays closed) when the byte cap ends the read before either."""
     if not os.path.isfile(transcript_path):
         return 0
     tail = transcript_scan.entries_from_end(transcript_path, TURN_TAIL_BYTES)
-    return gate_policy.turn_calls(tail, ceiling=gate_policy.REACH_MAX_CALLS + 1)
+    return gate_policy.turn_calls(tail, ceiling=gate_policy.REACH_MAX_CALLS + 1,
+                                  whole=os.path.getsize(transcript_path) <= TURN_TAIL_BYTES)
 
 
 def judge(text, next_step="", lever="", timed_step="", duration="", reach=""):

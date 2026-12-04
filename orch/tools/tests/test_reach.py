@@ -132,6 +132,14 @@ class TurnCallsTest(unittest.TestCase):
 
 
 class ReachGateTest(unittest.TestCase):
+    def test_capped_tail_that_ends_before_the_turn_start_keeps_the_gate_closed(self):
+        calls = gate_policy.turn_calls(reversed((_calls("Bash"), _calls("Read"))), ceiling=6, whole=False)
+        self.assertEqual((calls, gate_policy.reach_candidate(WITNESS, calls)), (None, ""))
+
+    def test_capped_tail_that_reaches_the_owner_message_counts(self):
+        self.assertEqual(gate_policy.turn_calls(reversed((_owner("почему?"), _calls("Bash"))), ceiling=6, whole=False),
+                         1)
+
     def test_wording_is_a_candidate_up_to_five_calls_and_not_above(self):
         self.assertEqual((gate_policy.reach_candidate(WITNESS, 5) != "", gate_policy.reach_candidate(WITNESS, 6)),
                          (True, ""))

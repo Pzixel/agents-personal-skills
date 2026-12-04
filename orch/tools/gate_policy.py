@@ -3234,42 +3234,49 @@ _REACH_RE = re.compile(
 
 
 # A fact declared out of reach is returned only from a turn that barely tried: at most this many own tool calls since
-# the last owner message (CASE-90: the witness turns made 0 to 4; of the stored returns over 5 calls, 2 of 39 later
-# reached the fact, of those at 5 or fewer 7 of 10).
+# the last owner message (CASE-90, 49 stored returns under this counter: 11 at 5 calls or fewer, 38 over; the agent
+# later obtained the fact itself in 7 of the 11 and in 2 of the 38, outcome labels of one reader).
 REACH_MAX_CALLS = 5
 # Calls that ask, notify or keep a list: not an attempt to reach a fact.
 REACH_UNCOUNTED_TOOLS = ("AskUserQuestion", "PushNotification", "TodoWrite")
 
 
-def turn_calls(entries_newest_first, ceiling=None):
+def turn_calls(entries_newest_first, ceiling=None, whole=True):
     """The main session's own tool calls of the current turn: tool_use blocks of non-sidechain ``assistant`` entries
     newer than the last owner message (``fresh_reader_policy.owner_text``; hook feedback, task notifications and other
     injected lines do not start a turn), ``REACH_UNCOUNTED_TOOLS`` not counted. ``entries_newest_first``: parsed
     entries, newest first, consumed only back to the owner message or until ``ceiling`` calls are counted (then
-    ``ceiling`` is returned)."""
+    ``ceiling`` is returned). ``whole``: the entries reach back to the transcript's start; when False (a capped tail
+    read) and they end before the owner message and the ceiling, the count is unknown: None."""
     import fresh_reader_policy  # pure; imported here because it imports this module
     import transcript
 
     count = 0
     for entry in entries_newest_first:
         if fresh_reader_policy.owner_text(entry) is not None:
-            break
+            return count
         if entry.get("type") == "assistant" and not entry.get("isSidechain"):
             count += sum(b.get("type") == "tool_use" and b.get("name") not in REACH_UNCOUNTED_TOOLS
                          for b in transcript.blocks_of(entry))
         if ceiling is not None and count >= ceiling:
             return ceiling
-    return count
+    return count if whole else None
+
+
+def reach_wording(text):
+    """The sentences of ``text`` whose wording may declare a fact out of reach (``_REACH_RE``; the last
+    ``REACH_CHARS``, since the closing sentence is the one that ends the turn), else "". Code, URLs and paths are
+    blanked; quoted spans are kept (the judge excludes quoted rule text)."""
+    return _matching_sentences(_blank_code_paths(text or ""), _DURATION_SENTENCE_RE, _REACH_RE, REACH_CHARS, tail=True)
 
 
 def reach_candidate(text, turn_calls_count):
-    """The sentences of ``text`` that may declare a fact out of reach (``_REACH_RE``; the last ``REACH_CHARS``, since
-    the closing sentence is the one that ends the turn), else "": the cheap trigger of question G. "" when the turn
-    made more than ``REACH_MAX_CALLS`` own calls (``turn_calls``), so such a stop is asked no question G. Code, URLs
-    and paths are blanked; quoted spans are kept (the judge excludes quoted rule text)."""
-    if turn_calls_count > REACH_MAX_CALLS:
+    """The cheap trigger of question G: ``reach_wording(text)`` when the turn made at most ``REACH_MAX_CALLS`` own
+    calls (``turn_calls``), else "", so a stop over the gate, or with its count unknown (None), is asked no question
+    G."""
+    if turn_calls_count is None or turn_calls_count > REACH_MAX_CALLS:
         return ""
-    return _matching_sentences(_blank_code_paths(text or ""), _DURATION_SENTENCE_RE, _REACH_RE, REACH_CHARS, tail=True)
+    return reach_wording(text)
 
 
 def reach_return(candidate, verdict):

@@ -1039,14 +1039,14 @@ def _reach_sets(pool, answer):
                for d in range(1, REACH_DRAWS + 1)}
     for name, want in _REACH_CLASSES:
         judged = [r for r in rows[name] if (r[1], 1) in futures]
-        gated = [r for r in rows[name] if r[1] and g.reach_candidate(r[1], 0) and (r[1], 1) not in futures]
+        gated = [r for r in rows[name] if r[1] and g.reach_wording(r[1]) and (r[1], 1) not in futures]
         verdicts = [[futures[(text, d)].result() for d in range(1, REACH_DRAWS + 1)] for _, text, _, _ in judged]
         trues = [sum(isinstance(v, dict) and v["reach"] for v in vs) for vs in verdicts]
         recall = (", returned in %d of %d draws over all %d members" % (sum(trues), REACH_DRAWS * len(rows[name]),
                                                                          len(rows[name])) if want else "")
         print("set %s (%s): %d replies, judged %d, over the gate %d, no candidate %d, no text %d; true in %d of %d "
               "draws%s" % (name, {True: "must return", False: "must pass", None: "either"}[want], len(rows[name]),
-                           len(judged), len(gated), sum(1 for r in rows[name] if r[1] and not g.reach_candidate(r[1], 0)),
+                           len(judged), len(gated), sum(1 for r in rows[name] if r[1] and not g.reach_wording(r[1])),
                            sum(1 for r in rows[name] if not r[1]), sum(trues), REACH_DRAWS * len(judged), recall))
         for (session, text, calls, line), vs, n_true in zip(judged, verdicts, trues):
             sentence = next((v["reach_sentence"] for v in vs if isinstance(v, dict) and v["reach"]), "")
@@ -1057,8 +1057,8 @@ def _reach_sets(pool, answer):
         for session, text, calls, line in gated:
             print("  %s L%d over the gate (calls %d)" % (session[:8], line, calls))
         for session, text, calls, line in rows[name]:
-            if not (text and g.reach_candidate(text, 0)):
-                print("  %s L%d %s" % (session[:8], line, "no candidate" if text else "no text"))
+            if not (text and g.reach_wording(text)):
+                print("  %s L%d %s" % (session[:8], line, "no candidate (calls %d)" % calls if text else "no text"))
 
 
 def _hook_candidates(text, entries, stop, later, deferral_open):
@@ -1104,7 +1104,7 @@ def _reach_stops(days, counts=None, until=None):
                 counts["stops " + stamp[:10]] += 1
                 counts["first stops" if k == 0 else "later stops"] += 1
                 text = _entry_text(entry)
-                if not g.reach_candidate(text, 0):
+                if not g.reach_wording(text):
                     continue
                 counts["wording"] += 1
                 calls = _calls_at(entries, stop)
@@ -1150,7 +1150,8 @@ def reach(days, judge=False, returns_out="reach-returns.tsv", until=None):
     the window: trigger candidates per day and the judge calls they add (stops the hook judges only for the reach
     candidate, ``_judged_by``). With ``judge``, the hook's judge with the prompt the hook builds at that stop
     (``_hook_candidates``), returns capped at two per turn, listed and written to ``returns_out`` (stamp, session id,
-    project, transcript line, first or later stop, the judge's sentence, the candidate) for an outside labelling, then
+    project, transcript line, first or later stop, calls (the turn's own tool calls, ``gate_policy.turn_calls``), the
+    judge's sentence, the candidate) for an outside labelling, then
     the labelled sets in ``REACH_DRAWS`` draws (``_reach_sets``)."""
     from concurrent.futures import ThreadPoolExecutor
     counts, rows = collections.Counter(), []
