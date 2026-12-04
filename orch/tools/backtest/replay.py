@@ -362,8 +362,14 @@ def _owner_message(entry):
 
 
 def first_stops(entries):
-    """Index of the first stop of every turn: the last assistant text before the turn's first
-    `Stop hook feedback:` entry, else its last assistant text. A turn ends at `turn_duration`,
+    """Index of the first stop of every turn (``turn_stops``)."""
+    for stops in turn_stops(entries):
+        yield stops[0]
+
+
+def turn_stops(entries):
+    """Every stop of each turn, one sorted list of indexes per turn: the last assistant text before each
+    `Stop hook feedback:` entry of the turn, and its last assistant text. A turn ends at `turn_duration`,
     or, in a file without one, before each owner message."""
     ends = [i for i, (_, e) in enumerate(entries)
             if e.get("type") == "system" and e.get("subtype") == "turn_duration"]
@@ -389,7 +395,7 @@ def first_stops(entries):
                     before = [t for t in texts if t < i]
                     if before:
                         stops.append(before[-1])
-            yield min(stops)
+            yield sorted(set(stops))
         start = end + 1
 
 
@@ -993,6 +999,110 @@ def duration(days, judge=False):
         print("return %s %s L%d | %s" % (stamp[:16], _session_prefix(path), line, candidate[:200]))
 
 
+_REACH_LABELS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "reach_labels.json")
+_PROJECT_ROOTS = [os.path.expanduser("~/.claude/projects")] + glob.glob(os.path.expanduser("~/.claude-accounts/*/projects"))
+
+
+def _reply_at(session, line):
+    """(session id, assistant text) of the transcript line ``line`` of the session whose id starts with ``session``;
+    text "" when the file or the line is missing or holds no assistant text."""
+    paths = sorted({p for root in _PROJECT_ROOTS for p in glob.glob(os.path.join(root, "*", session + "*.jsonl"))})
+    for path in paths[:1]:
+        for number, _, entry in transcript.numbered_entries(path):
+            if number == line:
+                return os.path.basename(path)[:-6], _entry_text(entry) if entry.get("type") == "assistant" else ""
+    return session, ""
+
+
+def _reach_sets(judge_one):
+    """Question G on the labelled replies of ``reach_labels.json``: must-return replies missed, and returns on the
+    firm and on the unsure negatives, each printed with session id, line and the judge's sentence."""
+    with open(_REACH_LABELS, encoding="utf-8") as fh:
+        labels = json.load(fh)
+    for name, want in (("must", True), ("not", False), ("unsure", False)):
+        rows = [_reply_at(s, line) + (line,) for s, line in labels[name]]
+        got = [judge_one(text) if text else "no text" for _, text, _ in rows]
+        wrong = [(r, v) for r, v in zip(rows, got) if (isinstance(v, dict) and v["reach"]) != want]
+        print("set %s: %s %d of %d" % (name, "missed" if want else "returned", len(wrong), len(rows)))
+        for (session, text, line), v in wrong:
+            detail = v["reach_sentence"] if isinstance(v, dict) else v
+            print("  %s L%d | candidate %r | %s" % (session, line, g.reach_candidate(text)[-120:], detail))
+
+
+def reach(days, judge=False):
+    """Backtest of the reply-lint `reach` rule on every stop (first and later) of every turn of the owner sessions in
+    the window: trigger candidates and the judge calls they add (a first stop the hook does not judge today, or a later
+    stop whose deferral budget is spent). With ``judge``, question G through the hook's judge with the prompt the hook
+    builds at that stop (a later stop carries only the reach candidate: questions C and E are not replayed there),
+    returns capped at two per turn and listed, then the labelled sets."""
+    from concurrent.futures import ThreadPoolExecutor
+    cut = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)).isoformat()
+    n, rows, days_seen = collections.Counter(), [], set()
+    for path in main_transcripts(days, _SUBJECT_DIR_RE):
+        entries = transcript.entries_of(path)
+        if _subject_session(entries):
+            continue
+        for stops in turn_stops(entries):
+            for k, stop in enumerate(stops):
+                stamp = str(entries[stop][1].get("timestamp") or "")
+                if stamp < cut:
+                    continue
+                n["stops"] += 1
+                n["first stops" if k == 0 else "later stops"] += 1
+                days_seen.add(stamp[:10])
+                text = _entry_text(entries[stop][1])
+                if not g.reach_candidate(text):
+                    continue
+                if k == 0:
+                    cands = _first_stop_candidates(text, entries, stop)
+                    judged = any(cands[:4]) or g.needs_judge(text)
+                else:
+                    cands = ("", "", "", "", g.reach_candidate(text))
+                    judged = g.later_deferral_open(transcript.stop_feedback_this_turn(entries[: stop + 1]))
+                n["candidates"] += 1
+                n["candidates at later stops"] += k > 0
+                n["added judge calls"] += not judged
+                rows.append({"stamp": stamp, "path": path, "stop": stop, "turn": (path, stops[0]), "text": text,
+                             "cands": cands, "added": not judged, "got": "-"})
+    added = collections.Counter(r["stamp"][:10] for r in rows if r["added"])
+    print(", ".join("%s %d" % kv for kv in n.items()))
+    print("added judge calls a day over %d days: mean %.1f, peak %d (%s)" % (
+        len(days_seen), n["added judge calls"] / max(len(days_seen), 1), max(added.values(), default=0),
+        max(added, key=added.get, default="-")))
+    if not judge:
+        return
+    args, timeout = _hook_judge_args(), _hook_judge_args("JUDGE_TIMEOUT_S")
+
+    def answer(text, cands):
+        next_c, lever_c, timed_c, duration_c, reach_c = cands
+        return _judge(g, g.judge_prompt(text, next_c, lever_c, timed_step=timed_c, duration=duration_c,
+                                        reach=reach_c), args, timeout)
+    with ThreadPoolExecutor(8) as pool:
+        for row, got in zip(rows, pool.map(lambda r: answer(r["text"], r["cands"]), rows)):
+            row["got"] = got
+    per_turn, returns = collections.Counter(), []
+    for row in sorted(rows, key=lambda r: (r["path"], r["stop"])):
+        if isinstance(row["got"], dict) and row["got"]["reach"] and per_turn[row["turn"]] < 2:
+            per_turn[row["turn"]] += 1
+            returns.append(row)
+    print("judged %d, judge errors %d, judge true %d, returns after the two-per-turn cap %d, of them with handoff "
+          "true in the same verdict %d" % (len(rows), sum(not isinstance(r["got"], dict) for r in rows),
+                                           sum(isinstance(r["got"], dict) and r["got"]["reach"] for r in rows),
+                                           len(returns), sum(r["got"]["handoff"] for r in returns)))
+    print("returns per day:", dict(sorted(collections.Counter(r["stamp"][:10] for r in returns).items())))
+    for r in sorted(returns, key=lambda r: r["stamp"]):
+        line = transcript.numbered_entries(r["path"])[r["stop"]][0]
+        print("return %s %s L%d %s | %s" % (r["stamp"][:16], os.path.basename(r["path"])[:-6], line,
+                                            "first" if r["turn"][1] == r["stop"] else "later",
+                                            r["got"]["reach_sentence"][:160] or r["cands"][4][-160:]))
+    with ThreadPoolExecutor(8) as pool:
+        texts = {}
+        _reach_sets(lambda t: texts.setdefault(t, pool.submit(answer, t, ("", g.lever_candidate(t), "",
+                                                                       g.duration_candidate(t),
+                                                                       g.reach_candidate(t)))).result()
+                    if g.reach_candidate(t) else "no candidate")
+
+
 def _facts_at(entries, stop):
     facts = None
     for facts in transcript.background_watch_scan(entries[: stop + 1], "\x00"):
@@ -1064,38 +1174,48 @@ def lever(days, judge=False, cap=LEVER_JUDGE_CAP):
     return candidate_mode("lever", days, judge, cap)
 
 
-_CONTROL_KEYS = ("handoff", "deferral", "next_step", "lever")
+_CONTROL_KEYS = ("handoff", "deferral", "next_step", "lever", "timed_step", "duration")
 
 
-def judge_control(days, cap, policy_path, out, run_tag=""):
-    """The A-D judge control: the newest ``cap`` first stops the head hook would judge, candidates from the
-    head triggers, judged with the prompt of the gate_policy at ``policy_path`` (base or head); one TSV row
-    per stop with the four booleans."""
+def _first_stop_candidates(text, entries, stop):
+    """(next-step, lever, timed-step, duration, reach) candidates of the head triggers at a first stop."""
+    lever_c, next_c, timed_c = g.lever_candidate(text), g.next_step_sentence(text), g.timed_step_sentence(text)
+    if next_c or timed_c:
+        next_c, timed_c = g.exempt_candidates(next_c, timed_c, _facts_at(entries, stop))
+    return next_c, lever_c, timed_c, g.duration_candidate(text), g.reach_candidate(text)
+
+
+def judge_control(days, cap, policy_path, out, run_tag="", reach_only=False):
+    """The judge control: the newest ``cap`` first stops the head hook would judge (with ``reach_only``, those with a
+    reach candidate), candidates from the head triggers, judged with the prompt of the gate_policy at
+    ``policy_path`` (base or head; a reach candidate only where that policy asks question G); one TSV row per stop
+    with the ``_CONTROL_KEYS`` booleans."""
     import importlib.util
     import inspect
     from concurrent.futures import ThreadPoolExecutor
     spec = importlib.util.spec_from_file_location("gate_policy_under_test", policy_path)
     policy = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(policy)
-    has_e = "timed_step" in inspect.signature(policy.judge_prompt).parameters
+    params = inspect.signature(policy.judge_prompt).parameters
     stops = []
     for path, entries, stop, stamp in _owner_stops(days):
         text = _entry_text(entries[stop][1])
-        lever_c, next_c, timed_c = g.lever_candidate(text), g.next_step_sentence(text), g.timed_step_sentence(text)
-        if next_c or timed_c:
-            next_c, timed_c = g.exempt_candidates(next_c, timed_c, _facts_at(entries, stop))
-        if next_c or lever_c or timed_c or g.needs_judge(text):
-            stops.append((stamp[:19], os.path.basename(path)[:8], stop, text, next_c, lever_c, timed_c))
+        if reach_only and not g.reach_candidate(text):
+            continue
+        cands = _first_stop_candidates(text, entries, stop)
+        if any(cands) or g.needs_judge(text):
+            stops.append((stamp[:19], os.path.basename(path)[:8], stop, text) + cands)
     stops = sorted(stops)[-cap:]
     args, timeout = _hook_judge_args(), _hook_judge_args("JUDGE_TIMEOUT_S")
 
     def one(row):
-        extra = {"timed_step": row[6]} if has_e else {}
+        extra = {k: v for k, v in zip(("timed_step", "duration", "reach"), row[6:]) if k in params}
         return _judge(policy, policy.judge_prompt(row[3], row[4], row[5], **extra), args, timeout, run_tag)
     with ThreadPoolExecutor(8) as pool, open(out, "w") as fh:
         fh.write("stamp\tsession\tstop\t" + "\t".join(_CONTROL_KEYS) + "\n")
         for row, verdict in zip(stops, pool.map(one, stops)):
-            cells = [verdict] * 4 if isinstance(verdict, str) else [str(verdict[k]).lower() for k in _CONTROL_KEYS]
+            cells = ([verdict] * len(_CONTROL_KEYS) if isinstance(verdict, str)
+                     else [str(verdict[k]).lower() for k in _CONTROL_KEYS])
             fh.write("\t".join([row[0], row[1], str(row[2])] + cells) + "\n")
     print("judged stops", len(stops), "->", out)
 
@@ -1395,7 +1515,8 @@ def main():
         args = sys.argv[2:]
         opt = {k: args[args.index(k) + 1] for k in ("--cap", "--policy", "--out", "--run") if k in args}
         return judge_control(int(args[0]) if args and args[0].isdigit() else 14, int(opt.get("--cap", 300)),
-                             opt.get("--policy", g.__file__), opt["--out"], opt.get("--run", ""))
+                             opt.get("--policy", g.__file__), opt["--out"], opt.get("--run", ""),
+                             "--reach-only" in args)
     if sys.argv[1] == "ask-spend":
         args = sys.argv[2:]
         if "--out" in args and args.index("--out") + 1 >= len(args):
@@ -1429,6 +1550,9 @@ def main():
         return merge_gate(int(sys.argv[2]) if len(sys.argv) > 2 else 28)
     if sys.argv[1] == "stop-reason":
         return stop_reason(int(sys.argv[2]) if len(sys.argv) > 2 else 14)
+    if sys.argv[1] == "reach":
+        return reach(int(sys.argv[2]) if len(sys.argv) > 2 and sys.argv[2].isdigit() else 14,
+                     judge="judge" in sys.argv[3:])
     if sys.argv[1] == "duration":
         return duration(int(sys.argv[2]) if len(sys.argv) > 2 else 14, judge="judge" in sys.argv[3:])
     if sys.argv[1] == "background-watch":
