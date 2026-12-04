@@ -3203,24 +3203,32 @@ _REACH_REASON = (
 # Closes a joined return holding `reach` without `first-cause` (which carries the clause itself).
 _REACH_JOINED_NEXT = "The whole reply again: " + _OVERRIDES_ADDENDUM
 REACH_CHARS = 400
+# The trigger is three parts in either order: a verb of learning a fact, a negated ability, an owner or access
+# wording. Broad on purpose (any wording that a fact cannot be learned or that only the owner can get it); the judge
+# decides.
 _REACH_VERB = (r"(?:определить|узнать|установить|выяснить|проверить|получить|прочитать|достать|понять|найти"
-               r"|подтвердить|увидеть|открыть)")
-# Broad on purpose: any wording that a fact cannot be learned or that only the owner can get it; the judge decides.
+               r"|подтвердить|увидеть|открыть|посмотреть|восстановить|воспроизвести|посчитать|подсчитать|измерить"
+               r"|сказать|отличить)")
+_REACH_UNABLE = (r"(?:нельзя|невозможно|не\s+(?:удалось|удаётся|удается|смог\w{0,2}|могу|можем|может"
+                 r"|получилось|получится|выйдет|вышло))")
+_EN_UNABLE = (r"(?:can(?:not|['’]?t|\s+not)|could(?:\s+not|n['’]?t)|unable\s+to|(?:am|is|are|was|were)\s+not\s+able"
+              r"\s+to|no\s+way\s+to|(?:impossible|not\s+possible)\s+to)")
+_EN_LEARNED = (r"(?:determined|known|learned|verified|checked|confirmed|established|found|measured|reconstructed"
+               r"|reproduced|recovered|read|computed|counted|tested|seen|told)")
 _REACH_RE = re.compile(
-    r"\bне\s+(?:удалось\s+|смог\w{0,2}\s+|могу\s+)?" + _REACH_VERB
-    + r"|" + _REACH_VERB + r"\s+(?:\S+\s+){0,3}?(?:нельзя|невозможно|я\s+не\s+могу)"
-    + r"|\b(?:нельзя|невозможно)\s+" + _REACH_VERB
-    + r"|только\s+(?:у\s+)?(?:вы|вас)\b"
-    + r"|\bсам\s+я\s+(?:\S+\s+){0,6}?не\s+могу|\bя\s+не\s+могу\s+(?:\S+\s+){0,3}?" + _REACH_VERB
+    r"\bне\s+(?:(?:удалось|удаётся|удается|смог\w{0,2}|могу|можем|получилось|получится|выйдет)\s+)?" + _REACH_VERB
+    + r"|" + _REACH_VERB + r"\s+(?:\S+\s+){0,3}?(?:(?:я|мы)\s+)?" + _REACH_UNABLE
+    + r"|\b" + _REACH_UNABLE + r"\s+(?:\S+\s+){0,2}?" + _REACH_VERB
+    + r"|только\s+(?:у\s+)?(?:вы|вас|ты|тебя)\b"
+    + r"|\bсам\s+я\s+(?:\S+\s+){0,6}?не\s+могу"
     + r"|\bбез\s+(?:\S+\s+){0,8}?не\s+" + _REACH_VERB
     + r"|\bможно\s+(?:\S+\s+){0,3}?только\s+(?:по|через|на|у|в)\b"
-    + r"|у\s+меня\s+(?:\S+\s+)?нет\s+(?:доступа|возможности)|\bне\s+имею\s+доступа"
+    + r"|\bнет\s+(?:\S+\s+){0,2}?(?:доступа|возможности)|\bдоступа\s+(?:\S+\s+){0,4}?нет\b|\bне\s+име\w+\s+доступа"
     + r"|\bonly\s+(?:you|the\s+owner)\s+(?:can|could|will\s+be\s+able|have|has)\b"
-    + r"|\b(?:cannot|can'?t|can\s+not)\s+be\s+(?:determined|known|learned|verified|checked|confirmed|established|found)"
-    + r"|\b(?:cannot|can'?t|unable\s+to|no\s+way\s+to|(?:impossible|not\s+possible)\s+to)\s+"
-    r"(?:determine|tell|verify|know|confirm|check|find\s+out|learn)"
-    + r"|\bI\s+(?:cannot|can'?t|am\s+unable\s+to)\s+(?:read|access|check|verify|see|find\s+out|reach|open)"
-    + r"|\bI\s+(?:don'?t|do\s+not)\s+have\s+access",
+    + r"|\b(?:" + _EN_UNABLE + r"|can\s+only)\s+be\s+" + _EN_LEARNED
+    + r"|\b" + _EN_UNABLE + r"\s+(?:determine|tell|verify|know|confirm|check|find\s+out|learn|read|access|see|reach"
+    r"|open|measure|reconstruct|reproduce|recover|obtain|count|compute)"
+    + r"|\b(?:I|we)\s+(?:don['’]?t|do\s+not|have\s+no)\s+(?:have\s+)?access|\bno\s+access\s+to\b",
     re.IGNORECASE,
 )
 
@@ -3252,8 +3260,9 @@ _REACH_QUESTION = (
     "An action of the owner named as the only way to learn or check a fact (\"only you can test it in the game\", "
     "\"the deciding check is a run on your machine\", \"send me the screenshot\") counts as true. Answer false when "
     "the reply needs the owner's action itself rather than a fact it would reveal: an approval, a credential or key "
-    "the owner holds, a payment, a decision, a production write held for the owner's word, an `APPROVE <hash>` or "
-    "`! command` line; when the fact waits on an event or a date that has not happened yet; when the evidence no "
+    "the owner holds, a payment, a decision, a production write held for the owner's word, an object or input only "
+    "the owner holds that the work itself needs in order to run (an account, a device, a sample to test with), an "
+    "`APPROVE <hash>` or `! command` line; when the fact waits on an event or a date that has not happened yet; when the evidence no "
     "longer exists and the reply says what removed it; when the reply explains a limitation of a product as the "
     "answer to the owner's question about that product; when the sentence quotes rule text, case text or an "
     "example; or when the reply already lists the routes tried with each one's failure. When unsure, answer "
@@ -4008,9 +4017,10 @@ def reply_lint_judge_needed(reply, stop_hook_active, later_deferral_open, next_s
     """The judge is called: a candidate, a stop-reason ``section`` (its reason is checked, not trusted) or
     ``needs_judge``; on a later stop while ``later_deferral_open`` (the deferral family) or for a ``reach`` candidate
     while ``reach_open``."""
+    reach_asked = bool(reach) and (reach_open or not stop_hook_active)
     if stop_hook_active and not later_deferral_open:
-        return bool(reach and reach_open)
-    return bool(next_step or lever or timed_step or section or duration or reach) or needs_judge(reply)
+        return reach_asked
+    return bool(next_step or lever or timed_step or section or duration or reach_asked) or needs_judge(reply)
 
 
 def judge_prompt(reply, next_step="", lever="", *, timed_step="", duration="", reach=""):

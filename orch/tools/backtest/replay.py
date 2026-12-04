@@ -1014,69 +1014,126 @@ def _reply_at(session, line):
     return session, ""
 
 
-def _reach_sets(judge_one):
-    """Question G on the labelled replies of ``reach_labels.json``: must-return replies missed, and returns on the
-    firm and on the unsure negatives, each printed with session id, line and the judge's sentence."""
+REACH_DRAWS = 3
+# Classes of reach_labels.json: (name, the verdict the rule owes, or None when either is accepted).
+_REACH_CLASSES = (("must", True), ("not", False), ("unsure", False), ("not_caught", None), ("arguable", None))
+
+
+def _reach_sets(pool, answer):
+    """Question G on the labelled replies of ``reach_labels.json`` in ``REACH_DRAWS`` fresh draws (run tags
+    ``draw-<n>``): per class the replies judged, without a trigger candidate and without text (transcript absent here)
+    apart, the draws true of all draws, and each judged reply as true in n of the draws with the judge's sentence."""
     with open(_REACH_LABELS, encoding="utf-8") as fh:
         labels = json.load(fh)
-    for name, want in (("must", True), ("not", False), ("unsure", False)):
-        rows = [_reply_at(s, line) + (line,) for s, line in labels[name]]
-        got = [judge_one(text) if text else "no text" for _, text, _ in rows]
-        wrong = [(r, v) for r, v in zip(rows, got) if (isinstance(v, dict) and v["reach"]) != want]
-        print("set %s: %s %d of %d" % (name, "missed" if want else "returned", len(wrong), len(rows)))
-        for (session, text, line), v in wrong:
-            detail = v["reach_sentence"] if isinstance(v, dict) else v
-            print("  %s L%d | candidate %r | %s" % (session, line, g.reach_candidate(text)[-120:], detail))
+    rows = {name: [_reply_at(s, line) + (line,) for s, line in labels[name]] for name, _ in _REACH_CLASSES}
+    futures = {(text, d): pool.submit(answer, text, ("", g.lever_candidate(text), "", g.duration_candidate(text),
+                                                     g.reach_candidate(text)), "draw-%d" % d)
+               for name, _ in _REACH_CLASSES for _, text, _ in rows[name] if text and g.reach_candidate(text)
+               for d in range(1, REACH_DRAWS + 1)}
+    for name, want in _REACH_CLASSES:
+        judged = [r for r in rows[name] if (r[1], 1) in futures]
+        verdicts = [[futures[(text, d)].result() for d in range(1, REACH_DRAWS + 1)] for _, text, _ in judged]
+        trues = [sum(isinstance(v, dict) and v["reach"] for v in vs) for vs in verdicts]
+        print("set %s (%s): %d replies, judged %d, no candidate %d, no text %d; true in %d of %d draws" % (
+            name, {True: "must return", False: "must pass", None: "either"}[want], len(rows[name]), len(judged),
+            sum(1 for r in rows[name] if r[1] and (r[1], 1) not in futures), sum(1 for r in rows[name] if not r[1]),
+            sum(trues), REACH_DRAWS * len(judged)))
+        for (session, text, line), vs, n_true in zip(judged, verdicts, trues):
+            sentence = next((v["reach_sentence"] for v in vs if isinstance(v, dict) and v["reach"]), "")
+            errors = sum(not isinstance(v, dict) for v in vs)
+            print("  %s L%d true %d of %d%s | %s" % (session[:8], line, n_true, REACH_DRAWS,
+                                                    ", judge errors %d" % errors if errors else "", sentence[:120]))
+        for session, text, line in rows[name]:
+            if (text, 1) not in futures:
+                print("  %s L%d %s" % (session[:8], line, "no candidate" if text else "no text"))
 
 
-def reach(days, judge=False):
-    """Backtest of the reply-lint `reach` rule on every stop (first and later) of every turn of the owner sessions in
-    the window: trigger candidates and the judge calls they add (a first stop the hook does not judge today, or a later
-    stop whose deferral budget is spent). With ``judge``, question G through the hook's judge with the prompt the hook
-    builds at that stop (a later stop carries only the reach candidate: questions C and E are not replayed there),
-    returns capped at two per turn and listed, then the labelled sets."""
-    from concurrent.futures import ThreadPoolExecutor
+def _hook_candidates(text, entries, stop, later, deferral_open):
+    """(next-step, lever, timed-step, duration, reach) candidates the head hook computes at a stop: all five at a first
+    stop; at a later stop next-step and timed-step only while the deferral budget is open, and reach."""
+    if not later:
+        return _first_stop_candidates(text, entries, stop)
+    reach_c = g.reach_candidate(text)
+    if not deferral_open:
+        return "", "", "", "", reach_c
+    next_c, _, timed_c, _, _ = _first_stop_candidates(text, entries, stop)
+    return next_c, "", timed_c, "", reach_c
+
+
+def _reach_stops(days, counts=None):
+    """Every stop (first and later) of every turn of the owner sessions in the window whose reply has a reach
+    candidate, as a dict: stamp, path, stop, turn, later, text, cands (``_hook_candidates``), deferral_open, section
+    (the hook's stop-reason argument). ``counts`` (a Counter) gains stops, first and later stops, stops and candidates
+    per day."""
     cut = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)).isoformat()
-    n, rows, days_seen = collections.Counter(), [], set()
+    counts = collections.Counter() if counts is None else counts
     for path in main_transcripts(days, _SUBJECT_DIR_RE):
         entries = transcript.entries_of(path)
         if _subject_session(entries):
             continue
         for stops in turn_stops(entries):
             for k, stop in enumerate(stops):
-                stamp = str(entries[stop][1].get("timestamp") or "")
+                entry = entries[stop][1]
+                stamp = str(entry.get("timestamp") or "")
                 if stamp < cut:
                     continue
-                n["stops"] += 1
-                n["first stops" if k == 0 else "later stops"] += 1
-                days_seen.add(stamp[:10])
-                text = _entry_text(entries[stop][1])
+                counts["stops"] += 1
+                counts["stops " + stamp[:10]] += 1
+                counts["first stops" if k == 0 else "later stops"] += 1
+                text = _entry_text(entry)
                 if not g.reach_candidate(text):
                     continue
-                if k == 0:
-                    cands = _first_stop_candidates(text, entries, stop)
-                    judged = any(cands[:4]) or g.needs_judge(text)
-                else:
-                    cands = ("", "", "", "", g.reach_candidate(text))
-                    judged = g.later_deferral_open(transcript.stop_feedback_this_turn(entries[: stop + 1]))
-                n["candidates"] += 1
-                n["candidates at later stops"] += k > 0
-                n["added judge calls"] += not judged
-                rows.append({"stamp": stamp, "path": path, "stop": stop, "turn": (path, stops[0]), "text": text,
-                             "cands": cands, "added": not judged, "got": "-"})
+                counts["candidates " + stamp[:10]] += 1
+                open_ = k > 0 and g.later_deferral_open(transcript.stop_feedback_this_turn(entries[: stop + 1]))
+                yield {"stamp": stamp, "path": path, "stop": stop, "turn": (path, stops[0]), "later": k > 0,
+                       "text": text, "cands": _hook_candidates(text, entries, stop, k > 0, open_),
+                       "deferral_open": open_,
+                       "section": bool(g.stop_reason_section(text)[1]) and entry.get("entrypoint") == "cli"}
+
+
+def _judged_by(policy, row, reach_rule):
+    """Whether the hook built on ``policy`` calls the judge at the stop ``row`` (``reach_rule``: the head with its reach
+    candidate; else the hook without rule `reach`)."""
+    import inspect
+    next_c, lever_c, timed_c, duration_c, reach_c = row["cands"]
+    params = inspect.signature(policy.reply_lint_judge_needed).parameters
+    extra = {k: v for k, v in (("duration", duration_c), ("reach", reach_c if reach_rule else ""),
+                               ("reach_open", reach_rule)) if k in params}
+    return policy.reply_lint_judge_needed(row["text"], row["later"], row["deferral_open"], next_c, lever_c, timed_c,
+                                          section=row["section"], **extra)
+
+
+def reach(days, judge=False, returns_out="reach-returns.tsv"):
+    """Backtest of the reply-lint `reach` rule on every stop (first and later) of every turn of the owner sessions in
+    the window: trigger candidates per day and the judge calls they add (stops the hook judges only for the reach
+    candidate, ``_judged_by``). With ``judge``, the hook's judge with the prompt the hook builds at that stop
+    (``_hook_candidates``), returns capped at two per turn, listed and written to ``returns_out`` (stamp, session id,
+    project, transcript line, first or later stop, the judge's sentence, the candidate) for an outside labelling, then
+    the labelled sets in ``REACH_DRAWS`` draws (``_reach_sets``)."""
+    from concurrent.futures import ThreadPoolExecutor
+    counts, rows = collections.Counter(), []
+    for row in _reach_stops(days, counts):
+        row["added"] = not _judged_by(g, row, False)
+        row["got"] = "-"
+        rows.append(row)
+    days_seen = [k[len("stops "):] for k in counts if k.startswith("stops 2")]
+    per_day = {d: counts["candidates " + d] for d in sorted(days_seen)}
     added = collections.Counter(r["stamp"][:10] for r in rows if r["added"])
-    print(", ".join("%s %d" % kv for kv in n.items()))
+    print("stops %d (first %d, later %d), candidates %d (at later stops %d), added judge calls %d" % (
+        counts["stops"], counts["first stops"], counts["later stops"], len(rows), sum(r["later"] for r in rows),
+        sum(r["added"] for r in rows)))
+    print("candidates per day:", per_day)
     print("added judge calls a day over %d days: mean %.1f, peak %d (%s)" % (
-        len(days_seen), n["added judge calls"] / max(len(days_seen), 1), max(added.values(), default=0),
+        len(per_day), sum(added.values()) / max(len(per_day), 1), max(added.values(), default=0),
         max(added, key=added.get, default="-")))
     if not judge:
         return
     args, timeout = _hook_judge_args(), _hook_judge_args("JUDGE_TIMEOUT_S")
 
-    def answer(text, cands):
+    def answer(text, cands, run_tag=""):
         next_c, lever_c, timed_c, duration_c, reach_c = cands
         return _judge(g, g.judge_prompt(text, next_c, lever_c, timed_step=timed_c, duration=duration_c,
-                                        reach=reach_c), args, timeout)
+                                        reach=reach_c), args, timeout, run_tag)
     with ThreadPoolExecutor(8) as pool:
         for row, got in zip(rows, pool.map(lambda r: answer(r["text"], r["cands"]), rows)):
             row["got"] = got
@@ -1090,17 +1147,18 @@ def reach(days, judge=False):
                                            sum(isinstance(r["got"], dict) and r["got"]["reach"] for r in rows),
                                            len(returns), sum(r["got"]["handoff"] for r in returns)))
     print("returns per day:", dict(sorted(collections.Counter(r["stamp"][:10] for r in returns).items())))
-    for r in sorted(returns, key=lambda r: r["stamp"]):
-        line = transcript.numbered_entries(r["path"])[r["stop"]][0]
-        print("return %s %s L%d %s | %s" % (r["stamp"][:16], os.path.basename(r["path"])[:-6], line,
-                                            "first" if r["turn"][1] == r["stop"] else "later",
-                                            r["got"]["reach_sentence"][:160] or r["cands"][4][-160:]))
+    with open(returns_out, "w", encoding="utf-8") as fh:
+        fh.write("stamp\tsession\tproject\tline\tstop\tsentence\tcandidate\n")
+        for r in sorted(returns, key=lambda r: r["stamp"]):
+            line = transcript.numbered_entries(r["path"])[r["stop"]][0]
+            cells = [r["stamp"][:19], os.path.basename(r["path"])[:-6], os.path.basename(os.path.dirname(r["path"])),
+                     str(line), "later" if r["later"] else "first", r["got"]["reach_sentence"], r["cands"][4]]
+            fh.write("\t".join(re.sub(r"\s+", " ", c) for c in cells) + "\n")
+            print("return %s %s L%s %s | %s" % (cells[0][:16], cells[1], cells[3], cells[4],
+                                                (cells[5] or cells[6])[:160]))
+    print("returns written to", returns_out)
     with ThreadPoolExecutor(8) as pool:
-        texts = {}
-        _reach_sets(lambda t: texts.setdefault(t, pool.submit(answer, t, ("", g.lever_candidate(t), "",
-                                                                       g.duration_candidate(t),
-                                                                       g.reach_candidate(t)))).result()
-                    if g.reach_candidate(t) else "no candidate")
+        _reach_sets(pool, answer)
 
 
 def _facts_at(entries, stop):
@@ -1174,7 +1232,7 @@ def lever(days, judge=False, cap=LEVER_JUDGE_CAP):
     return candidate_mode("lever", days, judge, cap)
 
 
-_CONTROL_KEYS = ("handoff", "deferral", "next_step", "lever", "timed_step", "duration")
+_CONTROL_KEYS = ("handoff", "deferral", "next_step", "lever", "timed_step", "duration", "reach")
 
 
 def _first_stop_candidates(text, entries, stop):
@@ -1186,10 +1244,12 @@ def _first_stop_candidates(text, entries, stop):
 
 
 def judge_control(days, cap, policy_path, out, run_tag="", reach_only=False):
-    """The judge control: the newest ``cap`` first stops the head hook would judge (with ``reach_only``, those with a
-    reach candidate), candidates from the head triggers, judged with the prompt of the gate_policy at
-    ``policy_path`` (base or head; a reach candidate only where that policy asks question G); one TSV row per stop
-    with the ``_CONTROL_KEYS`` booleans."""
+    """The judge control: the newest ``cap`` stops the head hook would judge, candidates from the head triggers,
+    judged with the prompt of the gate_policy at ``policy_path`` (base or head; a reach candidate only where that
+    policy asks question G); one TSV row per stop with its kind (first or later) and the ``_CONTROL_KEYS`` verdicts
+    (a key the policy's verdict lacks reads false). Without ``reach_only``: first stops. With it: every stop with a
+    reach candidate (``_reach_stops``), first and later; a stop the hook on that policy would not judge gets false
+    in every key (no verdict, no return), so a call the head adds counts as the change it is."""
     import importlib.util
     import inspect
     from concurrent.futures import ThreadPoolExecutor
@@ -1198,26 +1258,32 @@ def judge_control(days, cap, policy_path, out, run_tag="", reach_only=False):
     spec.loader.exec_module(policy)
     params = inspect.signature(policy.judge_prompt).parameters
     stops = []
-    for path, entries, stop, stamp in _owner_stops(days):
-        text = _entry_text(entries[stop][1])
-        if reach_only and not g.reach_candidate(text):
-            continue
-        cands = _first_stop_candidates(text, entries, stop)
-        if any(cands) or g.needs_judge(text):
-            stops.append((stamp[:19], os.path.basename(path)[:8], stop, text) + cands)
+    if reach_only:
+        for row in _reach_stops(days):
+            if _judged_by(g, row, True):
+                stops.append((row["stamp"][:19], os.path.basename(row["path"])[:8], row["stop"], row["text"])
+                             + row["cands"] + (row["later"], _judged_by(policy, row, "reach" in params)))
+    else:
+        for path, entries, stop, stamp in _owner_stops(days):
+            text = _entry_text(entries[stop][1])
+            cands = _first_stop_candidates(text, entries, stop)
+            if any(cands) or g.needs_judge(text):
+                stops.append((stamp[:19], os.path.basename(path)[:8], stop, text) + cands + (False, True))
     stops = sorted(stops)[-cap:]
     args, timeout = _hook_judge_args(), _hook_judge_args("JUDGE_TIMEOUT_S")
 
     def one(row):
-        extra = {k: v for k, v in zip(("timed_step", "duration", "reach"), row[6:]) if k in params}
+        if not row[10]:
+            return {}
+        extra = {k: v for k, v in zip(("timed_step", "duration", "reach"), row[6:9]) if k in params}
         return _judge(policy, policy.judge_prompt(row[3], row[4], row[5], **extra), args, timeout, run_tag)
     with ThreadPoolExecutor(8) as pool, open(out, "w") as fh:
-        fh.write("stamp\tsession\tstop\t" + "\t".join(_CONTROL_KEYS) + "\n")
+        fh.write("stamp\tsession\tstop\tkind\t" + "\t".join(_CONTROL_KEYS) + "\n")
         for row, verdict in zip(stops, pool.map(one, stops)):
             cells = ([verdict] * len(_CONTROL_KEYS) if isinstance(verdict, str)
-                     else [str(verdict[k]).lower() for k in _CONTROL_KEYS])
-            fh.write("\t".join([row[0], row[1], str(row[2])] + cells) + "\n")
-    print("judged stops", len(stops), "->", out)
+                     else [str(verdict.get(k) is True).lower() for k in _CONTROL_KEYS])
+            fh.write("\t".join([row[0], row[1], str(row[2]), "later" if row[9] else "first"] + cells) + "\n")
+    print("stops", len(stops), "judged by this policy", sum(1 for r in stops if r[10]), "->", out)
 
 
 def _ask_calls(days):
@@ -1327,19 +1393,39 @@ def ask_spend_pins(spec_path, k=3):
         print(pin["name"], "expect", pin["expect"], "got", " ".join(got))
 
 
+def _rule_outputs(row):
+    """The returns a judge-control TSV row gives, per ``_CONTROL_KEYS`` key: ``handoff`` only at a first stop and only
+    when ``reach`` is false (a reach return replaces it); the deferral family at a later stop only when ``handoff`` is
+    false; the rest as judged. None for a judge error or timeout row."""
+    if any(row[k] not in ("true", "false") for k in _CONTROL_KEYS if k in row):
+        return None
+    v = {k: row.get(k) == "true" for k in _CONTROL_KEYS}
+    later = row.get("kind") == "later"
+    v["handoff"] = v["handoff"] and not v["reach"] and not later
+    if later and row.get("handoff") == "true":
+        v.update(deferral=False, next_step=False, timed_step=False)
+    return v
+
+
 def judge_diff(a, b):
-    """Per-stop differences of the four booleans between two judge-control TSVs."""
+    """Per-stop differences of the rule outputs (``_rule_outputs``) between two judge-control TSVs, with direction
+    (false to true up, true to false down); rows with a judge error on either side are counted and left out."""
     def load_tsv(path):
         with open(path) as fh:
-            return {(r["session"], r["stop"]): r for r in csv.DictReader(fh, delimiter="\t")}
+            return {(r["session"], r["stop"]): _rule_outputs(r) | {"stamp": r["stamp"]}
+                    if _rule_outputs(r) else None for r in csv.DictReader(fh, delimiter="\t")}
     left, right = load_tsv(a), load_tsv(b)
     common = sorted(set(left) & set(right))
-    print("common stops", len(common), "only left", len(set(left) - set(right)), "only right", len(set(right) - set(left)))
+    errors = [s for s in common if left[s] is None or right[s] is None]
+    common = [s for s in common if s not in errors]
+    print("common stops", len(common), "judge error rows left out", len(errors), "only left",
+          len(set(left) - set(right)), "only right", len(set(right) - set(left)))
     for k in _CONTROL_KEYS:
-        diffs = [s for s in common if left[s][k] != right[s][k]]
-        print(k, "differ", len(diffs), "true left", sum(left[s][k] == "true" for s in common),
-              "true right", sum(right[s][k] == "true" for s in common))
-        for s in diffs:
+        up = [s for s in common if right[s][k] and not left[s][k]]
+        down = [s for s in common if left[s][k] and not right[s][k]]
+        print(k, "differ", len(up) + len(down), "up", len(up), "down", len(down),
+              "true left", sum(left[s][k] for s in common), "true right", sum(right[s][k] for s in common))
+        for s in up + down:
             print("  ", k, left[s]["stamp"], *s, left[s][k], "->", right[s][k])
 
 
@@ -1551,8 +1637,9 @@ def main():
     if sys.argv[1] == "stop-reason":
         return stop_reason(int(sys.argv[2]) if len(sys.argv) > 2 else 14)
     if sys.argv[1] == "reach":
-        return reach(int(sys.argv[2]) if len(sys.argv) > 2 and sys.argv[2].isdigit() else 14,
-                     judge="judge" in sys.argv[3:])
+        args = sys.argv[2:]
+        return reach(int(args[0]) if args and args[0].isdigit() else 14, judge="judge" in args,
+                     returns_out=args[args.index("--returns") + 1] if "--returns" in args else "reach-returns.tsv")
     if sys.argv[1] == "duration":
         return duration(int(sys.argv[2]) if len(sys.argv) > 2 else 14, judge="judge" in sys.argv[3:])
     if sys.argv[1] == "background-watch":

@@ -48,7 +48,15 @@ class ReachCandidateTest(unittest.TestCase):
                      "- **Не проверить:** что регистрация была из Лондона.",
                      "The cap cannot be determined from the screenshot.",
                      "Only you can check it on your machine.",
-                     "I can't read the game files from here."):
+                     "I can't read the game files from here.",
+                     "Журнал сервиса прочитать не удалось.",
+                     "Сколько их было, посчитать не смогли.",
+                     "К логам провайдера доступа у нас нет.",
+                     "Прежнее состояние уже не восстановить.",
+                     "Открыть сохранение можешь только ты.",
+                     "I could not open the dump.",
+                     "It can only be verified on your machine.",
+                     "I have no access to the vault."):
             with self.subTest(text=text):
                 self.assertNotEqual(gate_policy.reach_candidate("Таблица ниже.\n" + text), "")
 
@@ -57,6 +65,9 @@ class ReachCandidateTest(unittest.TestCase):
 
     def test_wording_inside_a_code_block_is_no_candidate(self):
         self.assertEqual(gate_policy.reach_candidate("Пример:\n```\nonly you can check it\n```\nГотово, 3 OK."), "")
+
+    def test_wording_inside_quotes_stays_a_candidate(self):
+        self.assertNotEqual(gate_policy.reach_candidate('Итог: «прочитать их можете только вы».'), "")
 
     def test_long_reply_keeps_its_closing_sentence(self):
         early = " ".join("Пункт %d: это нельзя проверить локально, а можно только по логам." % i for i in range(20))
@@ -88,6 +99,22 @@ class ReachDecisionTest(unittest.TestCase):
         decision = gate_policy.reply_lint_decision(WITNESS, False, _verdict(True), reach="не определить")
         self.assertEqual((decision["rules"], decision["reason"]),
                          (["reach"], HOOK_V1.format(sentence="прочитать их можете только вы")))
+
+    def test_sentence_slot_falls_back_to_the_candidate_when_the_judge_quotes_none(self):
+        for quoted in ("none", ""):
+            with self.subTest(quoted=quoted):
+                reason = gate_policy.reply_lint_decision(WITNESS, False, _verdict(True, sentence=quoted),
+                                                         reach="не определить")["reason"]
+                self.assertEqual(reason, HOOK_V1.format(sentence="не определить"))
+
+    def test_double_quote_in_the_sentence_does_not_close_the_slot(self):
+        reason = gate_policy.reply_lint_decision(WITNESS, False, _verdict(True, sentence='файл "save.dat" не прочитать'),
+                                                 reach="x")["reason"]
+        self.assertEqual(reason, HOOK_V1.format(sentence="файл 'save.dat' не прочитать"))
+
+    def test_first_stop_with_only_a_reach_candidate_calls_the_judge(self):
+        self.assertEqual((gate_policy.reply_lint_judge_needed("Таблица ниже.", False, False, reach="x"),
+                          gate_policy.reply_lint_judge_needed("Таблица ниже.", False, False)), (True, False))
 
     def test_negative_or_missing_verdict_or_no_candidate_passes(self):
         for verdict, reach in ((_verdict(False), "не определить"), (None, "не определить"), (_verdict(True), "")):
@@ -129,8 +156,20 @@ class ReachLaterStopTest(unittest.TestCase):
                                                               reach_open=gate_policy.reach_open([]))),
                          ([], False))
 
-    def test_later_stop_calls_the_judge_for_reach_after_the_deferral_budget_is_spent(self):
-        self.assertTrue(gate_policy.reply_lint_judge_needed(WITNESS, True, False, reach="x", reach_open=True))
+    def test_later_stop_calls_the_judge_for_reach_only_while_its_budget_is_open(self):
+        for deferral_open, reach_open, called in ((False, True, True), (True, True, True), (True, False, False),
+                                                  (False, False, False)):
+            with self.subTest(deferral_open=deferral_open, reach_open=reach_open):
+                self.assertEqual(gate_policy.reply_lint_judge_needed("Таблица ниже.", True, deferral_open, reach="x",
+                                                                     reach_open=reach_open), called)
+
+    def test_later_stop_joining_reach_with_a_deferral_ends_with_the_override(self):
+        verdict = dict(_verdict(True), deferral=True, deferral_sentence="добавлю потом")
+        decision = gate_policy.reply_lint_decision("Добавлю потом. " + WITNESS, True, verdict, reach="x",
+                                                   later_deferral_open=True, reach_open=True)
+        self.assertEqual(decision["rules"], ["deferral", "reach"])
+        self.assertTrue(decision["reason"].endswith('"append only the missing part" in any other part of this return.'),
+                        decision["reason"][-120:])
 
     def test_reach_and_first_cause_budgets_are_counted_apart(self):
         first_cause = _feedback(gate_policy.reply_lint_decision("Отправку держали лимиты.", False)["reason"])
