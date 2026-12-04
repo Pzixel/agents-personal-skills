@@ -125,7 +125,7 @@ Hooks enforce the gates; an agent obeys a refusal's message and never works arou
   backtest `orch/tools/backtest/first_cause_backtest.py`); hand-off,
   completion claim, lever and duration are first-stop only (a later stop answering a `stop-reason` return runs the
   deferral family even under a hand-off verdict); rule `reach` (a fact declared out of reach with the other routes
-  untried) returns on any stop, at most twice per turn, so a turn holds at most six reply-lint returns. Rule
+  untried, in a turn of at most 5 own tool calls since the owner message) returns on any stop, at most twice per turn, so a turn holds at most six reply-lint returns. Rule
   `stop-reason`: a main stop of the terminal client (`CLAUDE_CODE_ENTRYPOINT=cli`; every other value and an
   absent one exempt) with nothing of the session live must close with a section under a line holding only
   `Why work stopped` (`Почему работа остановлена` in a Russian chat); a reply without it is returned once
