@@ -967,6 +967,24 @@ def wait_shows_decision(tool_name, tool_input, now, params=None):
     return {"decision": "allow"}
 
 
+SUBAGENT_DIALOG_DENY = (
+    "Nobody answers a permission dialog raised by a subagent, so this call is refused. "
+    "If the command deletes nothing, send it again written in plain syntax that bash and zsh "
+    "both read the same way. A part that deletes anything is not sent again: send the rest "
+    "without it, and report the deleting part to your caller with the exact command."
+)
+
+
+def subagent_dialog_decision(agent_id, permission_mode):
+    """A permission dialog raised by a subagent's call (``agent_id`` set) in a
+    bypassPermissions session is denied with ``SUBAGENT_DIALOG_DENY``: in that
+    mode only the built-in checks no mode approves raise one, and nobody
+    answers it. Every other dialog is left to its built-in behaviour (``none``)."""
+    if agent_id and permission_mode == "bypassPermissions":
+        return {"decision": "deny", "message": SUBAGENT_DIALOG_DENY}
+    return {"decision": "none"}
+
+
 def override_marker(text, name, params=None):
     """Return the reason of an override marker ``name`` in ``text``, else None.
 

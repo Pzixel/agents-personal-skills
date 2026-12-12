@@ -307,6 +307,17 @@
           }
         ]
       }
+    ],
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/subagent-dialog-deny.py\"",
+            "timeout": 5
+          }
+        ]
+      }
     ]
   }
 }

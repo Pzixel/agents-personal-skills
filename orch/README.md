@@ -76,6 +76,7 @@ is installed with `CLAUDE_CONFIG_DIR=~/.claude-accounts/<name> ./install.sh clau
   - `deny-destructive.py`, `plan-approval.py` — destructive commands and their approval.
   - `merge-gate.py` — landing on a shared branch.
   - `reply-lint.py` — final-reply lint.
+  - `subagent-dialog-deny.py` — PermissionRequest: in a bypassPermissions session a subagent's permission dialog is denied at once with what to do instead; the main thread and other modes are untouched.
   - `fresh-reader.py` — Stop, off by default: a fresh opus reader holds a number whose labels were never read.
   - `task-type-checklist.py` — per-task checklist injection.
   - `worktree-dirty-gate.py`, `worktree-reaper.py` — worktree hygiene.
