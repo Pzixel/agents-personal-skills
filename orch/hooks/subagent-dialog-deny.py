@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """PermissionRequest hook: in a bypassPermissions session, a permission dialog
 raised by a subagent's tool call (the payload carries a non-empty agent_id) is
 denied at once with a message telling the agent what to do; nobody answers such

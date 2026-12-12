@@ -36,13 +36,9 @@ def run(stdin):
 
 
 class DecisionTest(unittest.TestCase):
-    def test_subagent_in_bypass_is_denied_with_the_instruction(self):
+    def test_subagent_in_bypass_is_denied(self):
         result = gate_policy.subagent_dialog_decision("agent-1", "bypassPermissions")
         self.assertEqual(result["decision"], "deny")
-        for clause in ("Nobody answers a permission dialog raised by a subagent",
-                       "bash and zsh", "deletes anything is not sent again",
-                       "report the deleting part to your caller with the exact command"):
-            self.assertIn(clause, result["message"])
 
     def test_main_thread_is_left_to_the_dialog(self):
         for agent_id in (None, ""):

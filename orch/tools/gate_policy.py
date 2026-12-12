@@ -968,18 +968,22 @@ def wait_shows_decision(tool_name, tool_input, now, params=None):
 
 
 SUBAGENT_DIALOG_DENY = (
-    "Nobody answers a permission dialog raised by a subagent, so this call is refused. "
-    "If the command deletes nothing, send it again written in plain syntax that bash and zsh "
-    "both read the same way. A part that deletes anything is not sent again: send the rest "
-    "without it, and report the deleting part to your caller with the exact command."
+    "Not run: nobody answers a subagent's permission dialog. It comes from a check Claude Code "
+    "applies in every mode; for a shell command, usually it cannot be sure it reads the command "
+    "as the shell will, so cannot rule out a removal. A shell command deleting nothing may be "
+    "resent simpler: plain syntax bash and zsh both read, one step per command, file edits with "
+    "the edit tool. A deleting part is not resent: judge whether the rest makes sense without "
+    "it; report that part to your caller with the exact command. If the simpler form is refused "
+    "too, the call is no shell command, or an owner's rule raised the dialog, report the call to "
+    "your caller and try no other form."
 )
 
 
 def subagent_dialog_decision(agent_id, permission_mode):
     """A permission dialog raised by a subagent's call (``agent_id`` set) in a
-    bypassPermissions session is denied with ``SUBAGENT_DIALOG_DENY``: in that
-    mode only the built-in checks no mode approves raise one, and nobody
-    answers it. Every other dialog is left to its built-in behaviour (``none``)."""
+    bypassPermissions session is denied with ``SUBAGENT_DIALOG_DENY``: nobody
+    answers it (the dialogs observed in that mode came from built-in checks no
+    mode approves). Every other dialog is left to its built-in behaviour (``none``)."""
     if agent_id and permission_mode == "bypassPermissions":
         return {"decision": "deny", "message": SUBAGENT_DIALOG_DENY}
     return {"decision": "none"}
